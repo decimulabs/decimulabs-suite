@@ -92,6 +92,21 @@ private:
 };
 
 /** Sección de loops: elegir un loop del pack o arrastrar uno propio, LOOP ON, nivel y vista. */
+/** "ARRASTRAR AL DAW": arrastrado, suelta el WAV en el DAW; con un clic, lo guarda donde elijas.
+    sequenceOnly = sólo la secuencia (botón del secuenciador). */
+class RenderDragButton : public juce::TextButton
+{
+public:
+    RenderDragButton(DecimulCandombeProcessor& p, bool seqOnly) : juce::TextButton("ARRASTRAR AL DAW"), proc(p), sequenceOnly(seqOnly) {}
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
+private:
+    DecimulCandombeProcessor& proc;
+    bool sequenceOnly;
+    bool dragged = false;
+    std::unique_ptr<juce::FileChooser> chooser;
+};
+
 class LoopSection : public juce::Component,
                     public juce::FileDragAndDropTarget
 {
@@ -118,18 +133,7 @@ private:
     LedButton loopOn { "LOOP ON", CandColours::ledRed };
     LabeledKnob level;
     juce::TextButton barsDown { "-" }, barsUp { "+" };
-    class DragOut : public juce::TextButton
-    {
-    public:
-        DragOut(DecimulCandombeProcessor& p) : juce::TextButton("ARRASTRAR AL DAW"), proc(p) {}
-        void mouseDrag(const juce::MouseEvent&) override;
-        void mouseUp(const juce::MouseEvent&) override;
-    private:
-        DecimulCandombeProcessor& proc;
-        bool dragged = false;
-        std::unique_ptr<juce::FileChooser> chooser;
-    };
-    DragOut dragOut { proc };
+    RenderDragButton dragOut { proc, false };
     WaveformView wave;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> loopOnAttach;
     std::unique_ptr<juce::FileChooser> chooser;
@@ -153,6 +157,7 @@ public:
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void mouseExit(const juce::MouseEvent&) override { shownVelRow = shownVelStep = -1; repaint(); }
 
     bool isInterestedInFileDrag(const juce::StringArray&) override { return true; }
     void filesDropped(const juce::StringArray& files, int x, int y) override;
@@ -167,13 +172,18 @@ private:
     void setVelocityFromY(int screenRow, int step, float y);
     void showCellMenu(int row, int step);
     void loadExample();
+    void savePattern();
+    void openPattern();
 
     DecimulCandombeProcessor& proc;
     std::array<juce::Rectangle<int>, 3> rowArea, labelArea;
     std::array<juce::TextButton, 3> rowLabels;
     LedButton seqOn { "SEQ ON", CandColours::ledRed };
     LabeledKnob humanize;
-    juce::TextButton clearAll { "BORRAR TODO" }, example { "EJEMPLO" };
+    juce::TextButton clearAll { "BORRAR TODO" }, example { "EJEMPLO" }, savePat { "GUARDAR" }, openPat { "ABRIR" };
+    RenderDragButton dragOut { proc, true };
+    std::unique_ptr<juce::FileChooser> chooser;
+    int shownVelRow = -1, shownVelStep = -1;      // paso cuya velocity se muestra en número
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> seqOnAttach;
     std::array<int, 3> cursor { -1, -1, -1 };
     int paintRow = -1;             // arrastrando para agregar pasos en esta fila (nunca borra)

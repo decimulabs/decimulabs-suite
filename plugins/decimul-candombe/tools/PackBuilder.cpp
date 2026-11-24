@@ -8,6 +8,8 @@
 //   SAMPLES <bpm> BPM/<TAMBOR>/<NN>.wav            (CHICO, PIANO, REPIQUE y CUERDA)
 // La pista CUERDA no se incluye en el plugin: es la suma de las otras tres.
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 namespace
@@ -45,7 +47,9 @@ namespace
         return {};
     }
 
-    bool convert(juce::AudioFormatManager& fm, const juce::File& wav, const juce::File& flac)
+    // Si se pasa bpm, un loop que dura N compases y medio (el 01 trae medio compás de levare
+    // al principio) se recorta desde adelante para que arranque en el 1.
+    bool convert(juce::AudioFormatManager& fm, const juce::File& wav, const juce::File& flac, int bpm = 0)
     {
         std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(wav));
         if (reader == nullptr)
@@ -65,7 +69,19 @@ namespace
         if (writer == nullptr)
             return false;
         stream.release();       // el writer es el dueño del stream
-        return writer->writeFromAudioReader(*reader, 0, reader->lengthInSamples);
+        juce::int64 start = 0;
+        if (bpm > 0)
+        {
+            const double bar = reader->sampleRate * 240.0 / bpm;
+            const double bars = (double) reader->lengthInSamples / bar;
+            const double frac = bars - std::floor(bars);
+            if (std::abs(frac - 0.5) < 0.05)
+            {
+                start = (juce::int64) std::llround(bar * frac);
+                std::printf("  %s: recorto %.2f s de levare\n", wav.getFullPathName().toRawUTF8(), start / reader->sampleRate);
+            }
+        }
+        return writer->writeFromAudioReader(*reader, start, reader->lengthInSamples - start);
     }
 }
 
@@ -145,9 +161,12 @@ int main(int argc, char** argv)
         auto* tempoXml = manifest->createNewChildElement("Tempo");
         tempoXml->setAttribute("bpm", bpm);
 
-        const int maxIndex = lite ? 10 : 17;
-        for (int index = 1; index <= maxIndex; ++index)
+        // La Lite lleva sólo los loops que usan los 10 botones (ver LoopSlots.h).
+        const int liteLoops[] = { 1, 2, 3, 5, 6, 7, 8, 9, 10, 11 };
+        for (int index = 1; index <= 17; ++index)
         {
+            if (lite && std::find(std::begin(liteLoops), std::end(liteLoops), index) == std::end(liteLoops))
+                continue;
             const juce::String nn = juce::String(index).paddedLeft('0', 2);
             auto* loopXml = tempoXml->createNewChildElement("Loop");
             loopXml->setAttribute("index", index);
@@ -157,7 +176,7 @@ int main(int argc, char** argv)
                 if (!wav.existsAsFile())
                     continue;
                 const juce::String rel = "loops/" + juce::String(bpm) + "/" + laneIds[k] + "/" + nn + ".flac";
-                if (convert(fm, wav, out.getChildFile(rel)))
+                if (convert(fm, wav, out.getChildFile(rel), index == 1 ? bpm : 0))   // sólo el 01 trae levare (Nicolás)
                 {
                     auto* lane = loopXml->createNewChildElement("Lane");
                     lane->setAttribute("inst", laneIds[k]);

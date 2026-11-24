@@ -631,17 +631,17 @@ void LoopSection::filesDropped(const juce::StringArray& files, int, int)
     repaint();
 }
 
-void LoopSection::DragOut::mouseDrag(const juce::MouseEvent& e)
+void RenderDragButton::mouseDrag(const juce::MouseEvent& e)
 {
     if (dragged || e.getDistanceFromDragStart() < 6)
         return;
     dragged = true;
-    auto file = proc.renderCurrentLoopToFile();
+    auto file = proc.renderCurrentLoopToFile(sequenceOnly);
     if (file.existsAsFile())
         juce::DragAndDropContainer::performExternalDragDropOfFiles({ file.getFullPathName() }, false, this);
 }
 
-void LoopSection::DragOut::mouseUp(const juce::MouseEvent& e)
+void RenderDragButton::mouseUp(const juce::MouseEvent& e)
 {
     juce::TextButton::mouseUp(e);
     if (dragged)
@@ -650,10 +650,12 @@ void LoopSection::DragOut::mouseUp(const juce::MouseEvent& e)
         return;
     }
     // Clic sin arrastrar: guardar el loop como WAV donde elijas.
-    auto file = proc.renderCurrentLoopToFile();
+    auto file = proc.renderCurrentLoopToFile(sequenceOnly);
     if (!file.existsAsFile())
     {
-        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Loop", utf8("No hay nada sonando: elegí un loop o prendé el secuenciador (SEQ ON)."));
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Candombe",
+            sequenceOnly ? utf8("La secuencia está vacía: poné algunos golpes primero.")
+                         : utf8("No hay nada sonando: elegí un loop o prendé el secuenciador (SEQ ON)."));
         return;
     }
     chooser = std::make_unique<juce::FileChooser>("Guardar el loop como WAV",

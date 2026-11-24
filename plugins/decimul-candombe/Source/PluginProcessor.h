@@ -136,7 +136,10 @@ public:
 
     /** Message thread: escribe en un WAV temporal lo que sale del plugin (loop + secuencia, con la
         mezcla y el OUTPUT), una vuelta del loop o un compás, para arrastrarlo al DAW. */
-    juce::File renderCurrentLoopToFile();
+    /** sequenceOnly: sólo la secuencia (un compás), sin el loop; para el botón del secuenciador. */
+    juce::File renderCurrentLoopToFile(bool sequenceOnly = false);
+    /** Volumen según la velocity (0..1): curva marcada, 45 suena unos 20 dB abajo de 127. */
+    static float velocityGain(float v) { return std::pow(juce::jlimit(0.0f, 1.0f, v), 2.2f); }
     juce::String currentLoopName() const;
 
     // ---- Lo usa el hilo de render ----

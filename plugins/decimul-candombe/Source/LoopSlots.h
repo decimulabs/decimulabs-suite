@@ -24,16 +24,18 @@ namespace candombe
     inline const LoopSlot& loopSlot(int slot)    // slot 1..10
     {
         static const LoopSlot slots[numLoopSlots] = {
+            // Números del pack según lo que suena (ver Nicolás, 24/11): 02-04 son madera
+            // (clave); 01 y 05-17 son cuerda completa. El 01 viene recortado (traía levare).
             { "CUERDA COMPLETA 1",  1, maskAll },
-            { "CUERDA COMPLETA 2",  2, maskAll },
-            { "SIN REPIQUE 1",      3, maskChico | maskPiano },
-            { "SIN REPIQUE 2",      4, maskChico | maskPiano },
+            { "CUERDA COMPLETA 2",  9, maskAll },
+            { "SIN REPIQUE 1",     10, maskChico | maskPiano },
+            { "SIN REPIQUE 2",     11, maskChico | maskPiano },
             { "SIN CHICO 1",        5, maskPiano | maskRepique },
             { "SIN CHICO 2",        6, maskPiano | maskRepique },
             { "SIN PIANO 1",        7, maskChico | maskRepique },
             { "SIN PIANO 2",        8, maskChico | maskRepique },
-            { "MADERA 1",           9, maskAll },
-            { "MADERA 2",          10, maskAll },
+            { "MADERA 1",           2, maskAll },
+            { "MADERA 2",           3, maskAll },
         };
         slot = slot < 1 ? 1 : (slot > numLoopSlots ? numLoopSlots : slot);
         return slots[slot - 1];

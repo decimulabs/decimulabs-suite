@@ -379,7 +379,7 @@ juce::String DecimulCandombeProcessor::currentLoopName() const
     return name + " - " + juce::String(uiBpm.load(), 1).replace(".0", "") + " BPM";
 }
 
-juce::File DecimulCandombeProcessor::renderCurrentLoopToFile()
+juce::File DecimulCandombeProcessor::renderCurrentLoopToFile(bool sequenceOnly)
 {
     // Lo mismo que sale del plugin: el loop (si está prendido) y la secuencia (si SEQ ON), con
     // la mezcla de cada tambor y el OUTPUT. Dura una vuelta del loop (o un compás si sólo hay
@@ -390,13 +390,13 @@ juce::File DecimulCandombeProcessor::renderCurrentLoopToFile()
         std::lock_guard<std::mutex> lock(overviewLock);
         s = lastLoop;
     }
-    const bool loopActive = s != nullptr && s->cycleLen > 0 && get(ParamIDs::loopOn) > 0.5f
+    const bool loopActive = !sequenceOnly && s != nullptr && s->cycleLen > 0 && get(ParamIDs::loopOn) > 0.5f
                             && (int) std::lround(get(ParamIDs::loop)) > 0;
     bool anyStep = false;
     for (int row = 0; row < 3; ++row)
         for (int st = 0; st < candombe::stepsInRow(row); ++st)
             anyStep = anyStep || candombe::cellOn(seq.get(row, st));
-    const bool seqActive = get(ParamIDs::seqOn) > 0.5f && anyStep;
+    const bool seqActive = (sequenceOnly || get(ParamIDs::seqOn) > 0.5f) && anyStep;
     if (!loopActive && !seqActive)
         return {};
 
@@ -450,7 +450,7 @@ juce::File DecimulCandombeProcessor::renderCurrentLoopToFile()
                         continue;
                     const double beats = bar * 4.0 + (double) st / candombe::stepsPerBeat(row);
                     const int start = (int) std::lround(beats * 60.0 / bpm * sr);
-                    const float g = 0.45f + 0.55f * vel;
+                    const float g = velocityGain(vel);
                     const auto& c = ch[(size_t) row];
                     const double step = clip->sampleRate / sr * c.rate;
                     const float decayMul = c.decay > 0.0f ? (float) std::exp(-1.0 / ((double) c.decay * sr)) : 1.0f;
@@ -473,7 +473,9 @@ juce::File DecimulCandombeProcessor::renderCurrentLoopToFile()
 
     auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("La Maquina de Hacer Candombe");
     dir.createDirectory();
-    auto file = dir.getChildFile(juce::File::createLegalFileName(currentLoopName() + (seqActive ? " + secuencia" : "")) + ".wav");
+    const juce::String fname = sequenceOnly ? "Candombe secuencia - " + juce::String(bpm, 1).replace(".0", "") + " BPM"
+                                            : currentLoopName() + (seqActive ? " + secuencia" : "");
+    auto file = dir.getChildFile(juce::File::createLegalFileName(fname) + ".wav");
     file.deleteFile();
     if (auto stream = std::unique_ptr<juce::FileOutputStream>(file.createOutputStream()))
     {
@@ -561,8 +563,8 @@ void DecimulCandombeProcessor::playHit(int row, int hitIndex, float velocity, in
             return;
         clip = audioPack->hits()[(size_t) hitIndex]->takeForVelocity(velocity);
     }
-    // Las capas ya cambian el timbre y el nivel; la velocidad suma un ajuste fino de volumen.
-    layerGain = 0.45f + 0.55f * velocity;
+    // Las capas cambian el timbre; el volumen sigue a la velocity con una curva marcada.
+    layerGain = velocityGain(velocity);
 
     candombe::HitParams p;
     p.gainL = ch.gainL * layerGain;

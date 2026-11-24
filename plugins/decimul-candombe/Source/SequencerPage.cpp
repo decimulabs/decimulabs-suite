@@ -55,6 +55,63 @@ SequencerPage::SequencerPage(DecimulCandombeProcessor& p)
     example.setTooltip(utf8("Carga un patrón de chico para empezar"));
     addAndMakeVisible(clearAll);
     addAndMakeVisible(example);
+    savePat.onClick = [this] { savePattern(); };
+    openPat.onClick = [this] { openPattern(); };
+    savePat.setTooltip(utf8("Guardar esta secuencia en un archivo"));
+    openPat.setTooltip(utf8("Abrir una secuencia guardada"));
+    dragOut.setTooltip(utf8("Arrastralo al DAW: suelta la secuencia como audio (un compás). Con un clic, la guarda como WAV."));
+    addAndMakeVisible(savePat);
+    addAndMakeVisible(openPat);
+    addAndMakeVisible(dragOut);
+}
+
+namespace
+{
+    juce::File patternFolder()
+    {
+        auto d = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                     .getChildFile("La Maquina de Hacer Candombe").getChildFile("Secuencias");
+        d.createDirectory();
+        return d;
+    }
+}
+
+void SequencerPage::savePattern()
+{
+    chooser = std::make_unique<juce::FileChooser>(utf8("Guardar la secuencia"), patternFolder().getChildFile("Secuencia.candombe"), "*.candombe");
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                         [this](const juce::FileChooser& fc)
+                         {
+                             auto f = fc.getResult();
+                             if (f == juce::File())
+                                 return;
+                             juce::XmlElement xml("CandombeSecuencia");
+                             xml.setAttribute("version", 1);
+                             xml.setAttribute("pattern2", juce::String(proc.sequencer().serialise()));
+                             f.withFileExtension("candombe").replaceWithText(xml.toString());
+                         });
+}
+
+void SequencerPage::openPattern()
+{
+    chooser = std::make_unique<juce::FileChooser>(utf8("Abrir una secuencia"), patternFolder(), "*.candombe");
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                         [this](const juce::FileChooser& fc)
+                         {
+                             auto f = fc.getResult();
+                             if (!f.existsAsFile())
+                                 return;
+                             auto xml = juce::XmlDocument::parse(f);
+                             if (xml == nullptr || !xml->hasAttribute("pattern2"))
+                             {
+                                 juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Candombe",
+                                                                        utf8("Ese archivo no es una secuencia del candombe."));
+                                 return;
+                             }
+                             proc.sequencer().deserialise(xml->getStringAttribute("pattern2").toStdString());
+                             proc.stateEdited();
+                             repaint();
+                         });
 }
 
 void SequencerPage::loadExample()
@@ -90,10 +147,14 @@ void SequencerPage::resized()
     seqOn.setBounds(bar.removeFromLeft(150).withSizeKeepingCentre(150, 42));
     bar.removeFromLeft(20);
     humanize.setBounds(bar.removeFromLeft(120));
-    auto buttons = bar.removeFromRight(330).withSizeKeepingCentre(330, 42);
-    clearAll.setBounds(buttons.removeFromRight(160));
-    buttons.removeFromRight(10);
-    example.setBounds(buttons.removeFromRight(160));
+    bar.removeFromLeft(16);
+    auto buttons = bar.withSizeKeepingCentre(bar.getWidth(), 42);
+    const int gap = 8;
+    savePat.setBounds(buttons.removeFromLeft(98));     buttons.removeFromLeft(gap);
+    openPat.setBounds(buttons.removeFromLeft(86));     buttons.removeFromLeft(gap);
+    dragOut.setBounds(buttons.removeFromLeft(172));    buttons.removeFromLeft(gap);
+    clearAll.setBounds(buttons.removeFromRight(128));  buttons.removeFromRight(gap);
+    example.setBounds(buttons);
 }
 
 juce::Rectangle<float> SequencerPage::cellBounds(int screenRow, int step) const
@@ -224,6 +285,16 @@ void SequencerPage::paint(juce::Graphics& g)
             {
                 g.setColour(CandColours::brickHot.withAlpha(0.9f));
                 g.fillRect(vb.withTop(vb.getBottom() - vb.getHeight() * vel));
+                if (sr == shownVelRow && st == shownVelStep)
+                {
+                    // El número exacto (1..127) del paso que se está ajustando
+                    auto tag = c.withHeight(26.0f).withSizeKeepingCentre(46.0f, 26.0f).withY(c.getY() - 28.0f);
+                    g.setColour(juce::Colour(0xf0110e0c));
+                    g.fillRoundedRectangle(tag, 4.0f);
+                    g.setColour(CandColours::cream);
+                    g.setFont(displayFont(*this, 20.0f));
+                    g.drawText(juce::String(candombe::cellVelocity(v)), tag, juce::Justification::centred);
+                }
             }
         }
     }
@@ -251,6 +322,8 @@ void SequencerPage::setVelocityFromY(int screenRow, int step, float y)
     auto vb = velocityBounds(screenRow, step);
     const float t = juce::jlimit(0.0f, 1.0f, (vb.getBottom() - y) / vb.getHeight());
     proc.sequencer().set(drum, step, candombe::makeCell(juce::jmax(1, (int) std::lround(t * 127.0f)), candombe::cellArticulation(v)));
+    shownVelRow = screenRow;
+    shownVelStep = step;
     repaint();
 }
 
@@ -308,13 +381,15 @@ void SequencerPage::mouseDrag(const juce::MouseEvent& e)
 void SequencerPage::mouseUp(const juce::MouseEvent& e)
 {
     paintRow = velocityRow = -1;
+    shownVelRow = shownVelStep = -1;
+    repaint();
     if (!e.mods.isPopupMenu())
         proc.stateEdited();
 }
 
 void SequencerPage::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    // Ruedita sobre un paso encendido: sube o baja su velocity.
+    // Ruedita sobre un paso encendido: sube o baja su velocity de a 1 (con SHIFT, de a 10).
     const auto h = hitTest(e.getPosition());
     if (h.row < 0)
         return;
@@ -322,7 +397,11 @@ void SequencerPage::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseW
     const uint16_t v = proc.sequencer().get(drum, h.step);
     if (!candombe::cellOn(v))
         return;
-    const int delta = w.deltaY > 0 ? 6 : (w.deltaY < 0 ? -6 : 0);
+    const int amount = e.mods.isShiftDown() ? 10 : 1;
+    const float dy = w.deltaY != 0.0f ? w.deltaY : w.deltaX;      // con SHIFT, Windows manda el giro como horizontal
+    const int delta = dy > 0 ? amount : (dy < 0 ? -amount : 0);
+    shownVelRow = h.row;
+    shownVelStep = h.step;
     proc.sequencer().set(drum, h.step, candombe::makeCell(juce::jlimit(1, 127, candombe::cellVelocity(v) + delta), candombe::cellArticulation(v)));
     proc.stateEdited();
     repaint();
