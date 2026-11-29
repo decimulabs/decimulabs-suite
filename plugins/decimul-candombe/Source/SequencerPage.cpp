@@ -50,7 +50,7 @@ SequencerPage::SequencerPage(DecimulCandombeProcessor& p)
     addAndMakeVisible(seqOn);
     seqOnAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, ParamIDs::seqOn, seqOn);
     addAndMakeVisible(humanize);
-    clearAll.onClick = [this] { proc.sequencer().clear(); proc.stateEdited(); repaint(); };
+    clearAll.onClick = [this] { confirm(utf8("¿Borrar toda la secuencia (los tres tambores)?"), [this] { proc.sequencer().clear(); }); };
     example.onClick = [this] { loadExample(); };
     example.setTooltip(utf8("Carga un patrón de chico para empezar"));
     addAndMakeVisible(clearAll);
@@ -112,6 +112,22 @@ void SequencerPage::openPattern()
                              proc.stateEdited();
                              repaint();
                          });
+}
+
+void SequencerPage::confirm(const juce::String& question, std::function<void()> action)
+{
+    auto opts = juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::QuestionIcon)
+                    .withTitle("Candombe").withMessage(question)
+                    .withButton("BORRAR").withButton("CANCELAR").withAssociatedComponent(this);
+    juce::Component::SafePointer<SequencerPage> safe(this);
+    juce::AlertWindow::showAsync(opts, [safe, action](int result)
+    {
+        if (safe == nullptr || result != 1)
+            return;
+        action();
+        safe->proc.stateEdited();
+        safe->repaint();
+    });
 }
 
 void SequencerPage::loadExample()
@@ -433,8 +449,11 @@ void SequencerPage::showCellMenu(int screenRow, int step)
     m.addSubMenu("VELOCITY", velMenu);
     m.addItem(4, "SACAR EL GOLPE", on);
     m.addSeparator();
-    m.addItem(90, "LLENAR LA FILA");
-    m.addItem(91, "VACIAR LA FILA");
+    // Lo de toda la fila va aparte, en un submenú, para no borrarla de un clic errado.
+    juce::PopupMenu rowMenu;
+    rowMenu.addItem(90, "LLENAR LA FILA");
+    rowMenu.addItem(91, utf8("VACIAR LA FILA…"));
+    m.addSubMenu("FILA ENTERA", rowMenu);
 
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(),
                     [this, drum, step, vel, art](int id)
@@ -444,9 +463,18 @@ void SequencerPage::showCellMenu(int screenRow, int step)
                         else if (id == 10) s.set(drum, step, candombe::makeCell(vel, -1));
                         else if (id >= 20 && id < 90) s.set(drum, step, candombe::makeCell(vel, id - 20));
                         else if (id >= 100) s.set(drum, step, candombe::makeCell(id - 100, art));
-                        else if (id == 90 || id == 91)
+                        else if (id == 90)
                             for (int st = 0; st < candombe::stepsInRow(drum); ++st)
-                                s.set(drum, st, id == 90 ? candombe::makeCell(candombe::velocityDefault, -1) : 0);
+                                s.set(drum, st, candombe::makeCell(candombe::velocityDefault, -1));
+                        else if (id == 91)
+                        {
+                            confirm(utf8("¿Vaciar toda la fila del ") + juce::String(rowName(drum)).toLowerCase() + "?", [this, drum]
+                            {
+                                for (int st = 0; st < candombe::stepsInRow(drum); ++st)
+                                    proc.sequencer().set(drum, st, 0);
+                            });
+                            return;
+                        }
                         proc.stateEdited();
                         repaint();
                     });

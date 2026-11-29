@@ -173,6 +173,7 @@ private:
     void showCellMenu(int row, int step);
     void loadExample();
     void savePattern();
+    void confirm(const juce::String& question, std::function<void()> action);
     void openPattern();
 
     DecimulCandombeProcessor& proc;
