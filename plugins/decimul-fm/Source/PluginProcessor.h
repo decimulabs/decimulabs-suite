@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include "engine/ym2612.h"
+#include "engine/psgvoz.h"
 
 /**
     DecimuLabs FM — sintetizador que imita por dentro al chip YM2612 de la Mega Drive.
@@ -56,6 +57,11 @@ private:
     float p(const juce::String& id) const { return apvts.getRawParameterValue(id)->load(); }
 
     YM chip {};
+    PSG psg {};
+    PSGVoz psgVoz {};
+    std::array<int, PV_COUNT> psgSent {};
+    int psgModeSent = 0;
+    void syncPsg();
     std::array<Voice, 6> voices {};
     uint32_t stampCounter = 0;
     float bendSemis = 0.0f;

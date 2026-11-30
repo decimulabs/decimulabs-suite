@@ -3,7 +3,7 @@
    Suena por ALSA, escucha cualquier teclado MIDI que se enchufe (se conecta solo) y se maneja
    con el teclado de la netbook desde la consola, sin escritorio.
 
-   Armar:  gcc -O2 -o sintefm sintefm.c ym2612.c -lasound -lm
+   Armar:  gcc -O2 -o sintefm sintefm.c ym2612.c sn76489.c psgvoz.c -lasound -lm
    Sale con código 10 cuando se pide "ir al sistema" (así el inicio automático no cierra la sesión). */
 
 #include <alsa/asoundlib.h>
@@ -17,6 +17,7 @@
 #include <termios.h>
 #include <unistd.h>
 #include "ym2612.h"
+#include "psgvoz.h"
 #include "presets.h"
 
 #define RATE 44100
@@ -24,7 +25,7 @@
 static const int REG_OFFSET[4] = { 0, 8, 4, 12 };
 
 /* ---------------------------------------------------------------- estado guardado en ~/.sintefm */
-static int sonido = 0, volumen = 7, octava = 4, periodo = 256, ladder = 1;
+static int sonido = 0, volumen = 7, octava = 4, periodo = 256, ladder = 1, psgModo = 0, psgRuido = 0;
 static char audioDev[64] = "default";
 static char confPath[512];
 
@@ -38,25 +39,29 @@ static void cargar(void)
     while (fgets(l, sizeof l, f))
     {
         sscanf(l, "SONIDO=%d", &sonido); sscanf(l, "VOLUMEN=%d", &volumen); sscanf(l, "OCTAVA=%d", &octava);
-        sscanf(l, "PERIODO=%d", &periodo); sscanf(l, "DAC=%d", &ladder); sscanf(l, "AUDIO_DEV=%63s", audioDev);
+        sscanf(l, "PERIODO=%d", &periodo); sscanf(l, "DAC=%d", &ladder); sscanf(l, "PSG=%d", &psgModo); sscanf(l, "RUIDO=%d", &psgRuido); sscanf(l, "AUDIO_DEV=%63s", audioDev);
     }
     fclose(f);
     if (sonido < 0 || sonido >= NPRESETS) sonido = 0;
     if (volumen < 1 || volumen > 10) volumen = 7;
     if (octava < 1 || octava > 7) octava = 4;
     if (periodo < 64 || periodo > 4096) periodo = 256;
+    if (psgModo < 0 || psgModo > 2) psgModo = 0;
+    if (psgRuido < 0 || psgRuido > 2) psgRuido = 0;
 }
 
 static void guardar(void)
 {
     FILE *f = fopen(confPath, "w");
     if (!f) return;
-    fprintf(f, "SONIDO=%d\nVOLUMEN=%d\nOCTAVA=%d\nPERIODO=%d\nDAC=%d\nAUDIO_DEV=%s\n", sonido, volumen, octava, periodo, ladder, audioDev);
+    fprintf(f, "SONIDO=%d\nVOLUMEN=%d\nOCTAVA=%d\nPERIODO=%d\nDAC=%d\nPSG=%d\nRUIDO=%d\nAUDIO_DEV=%s\n", sonido, volumen, octava, periodo, ladder, psgModo, psgRuido, audioDev);
     fclose(f);
 }
 
 /* ---------------------------------------------------------------- el chip */
 static YM chip;
+static PSG psg;
+static PSGVoz pvoz;   /* el otro chip: 3 cuadradas + ruido (tecla p: apagado / capa / solo) */
 static struct { int note; unsigned stamp; long off; } voz[6];   /* off: muestras que faltan para soltar (teclado de la compu), -1 = MIDI */
 static unsigned stampCounter;
 static float bend = 0.0f;   /* semitonos */
@@ -105,17 +110,22 @@ static void notaOn(int note, long dur)
     if (pick < 0) { unsigned best = ~0u; for (int c = 0; c < 6; ++c) if (voz[c].stamp < best) { best = voz[c].stamp; pick = c; } }
     ym2612_write(&chip, 0, 0x28, keyByte(pick));
     voz[pick].note = note; voz[pick].stamp = ++stampCounter; voz[pick].off = dur;
+    if (psgModo) psgvoz_note_on(&pvoz, note);
+    if (psgModo == 2) return;   /* solo PSG: la voz FM queda para llevar la cuenta, sin sonar */
     afinar(pick);
     ym2612_write(&chip, 0, 0x28, 0xF0 | keyByte(pick));
 }
 
 static void notaOff(int note)
 {
+    psgvoz_note_off(&pvoz, note);
     for (int c = 0; c < 6; ++c)
         if (voz[c].note == note) { ym2612_write(&chip, 0, 0x28, keyByte(c)); voz[c].note = -1; voz[c].stamp = ++stampCounter; }
 }
 
-static void silencio(void) { for (int c = 0; c < 6; ++c) { ym2612_write(&chip, 0, 0x28, keyByte(c)); voz[c].note = -1; } }
+static void silencio(void) { for (int c = 0; c < 6; ++c) { ym2612_write(&chip, 0, 0x28, keyByte(c)); voz[c].note = -1; } psgvoz_all_off(&pvoz); }
+
+static const char *PSG_MODOS[3] = { "apagado", "capa FM+PSG", "solo PSG" }, *RUIDOS[3] = { "no", "blanco", "periodico" };
 
 /* ---------------------------------------------------------------- MIDI (secuenciador de ALSA) */
 static snd_seq_t *seq;
@@ -166,6 +176,7 @@ static void leerMidi(void)
             case SND_SEQ_EVENT_PITCHBEND:
                 bend = ev->data.control.value / 8192.0f * 2.0f;
                 for (int c = 0; c < 6; ++c) if (voz[c].note >= 0) afinar(c);
+                psgvoz_bend(&pvoz, bend);
                 break;
             case SND_SEQ_EVENT_PGMCHANGE: pedidoSonido = ev->data.control.value % NPRESETS; break;
             case SND_SEQ_EVENT_CONTROLLER:
@@ -205,7 +216,7 @@ static void dibujar(void)
 
     printf("\033[H\033[2J\n  \033[1;33mSINTE FM 16 BIT\033[0m - DecimuLabs");
     if (tocando) printf("      \033[7m TOCANDO CON EL TECLADO - octava %d \033[0m", octava);
-    printf("\n\n  Volumen [%s]   DAC MD1: %s   MIDI: %s\n\n", barra, ladder ? "si" : "no",
+    printf("\n\n  Volumen [%s]   DAC MD1: %s   PSG: %s (ruido %s)   MIDI: %s\n\n", barra, ladder ? "si" : "no", PSG_MODOS[psgModo], RUIDOS[psgRuido],
            *midiNombres ? midiNombres : "ninguno (enchufá un teclado USB)");
     const char *catAnterior = desde > 0 ? PRESETS[desde - 1].cat : "";
     for (int i = desde; i < desde + filas && i < NPRESETS; ++i)
@@ -227,7 +238,7 @@ static void dibujar(void)
     }
     else
     {
-        printf("  Flechas: arriba/abajo sonido, izq/der otra familia   +/- volumen   Enter probar   d DAC\n");
+        printf("  Flechas: arriba/abajo sonido, izq/der otra familia   +/- volumen   Enter probar   d DAC   p PSG   n ruido\n");
         printf("  Tab tocar con el teclado   Espacio silencio   a apagar   q ir al sistema\n");
     }
     fflush(stdout);
@@ -293,6 +304,9 @@ int main(void)
     }
 
     ym2612_reset(&chip, RATE);
+    sn76489_reset(&psg, RATE);
+    psgvoz_init(&pvoz, &psg, RATE);
+    psgvoz_set(&pvoz, PV_NOISE, psgRuido);
     for (int c = 0; c < 6; ++c) voz[c].note = -1;
     cargarSonido(sonido);
     guardar();
@@ -339,6 +353,8 @@ int main(void)
                 redibujar = 0;
             }
             else if (k[0] == 'd' || k[0] == 'D') { ladder = !ladder; ym2612_ladder(&chip, ladder); guardar(); }
+            else if (k[0] == 'p' || k[0] == 'P') { silencio(); psgModo = (psgModo + 1) % 3; guardar(); }
+            else if (k[0] == 'n' || k[0] == 'N') { psgRuido = (psgRuido + 1) % 3; psgvoz_set(&pvoz, PV_NOISE, psgRuido); guardar(); }
             else if (k[0] == 'q' || k[0] == 'Q') { codigo = 10; break; }
             else if (k[0] == 'a' || k[0] == 'A')
             {
@@ -375,6 +391,8 @@ int main(void)
 
         /* audio */
         ym2612_render(&chip, L, R, n);
+        psgvoz_advance(&pvoz, n);
+        sn76489_mix(&psg, L, R, n);
         const float g = powf(10.0f, (9.0f + (volumen - 7) * 3.0f) / 20.0f);
         for (int i = 0; i < n; ++i)
         {

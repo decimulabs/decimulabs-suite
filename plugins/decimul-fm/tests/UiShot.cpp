@@ -21,6 +21,13 @@ int main(int argc, char** argv)
     for (auto* c : ed->getChildren())
         if (auto* sh = dynamic_cast<retro::CartridgeShelf*>(c))
             if (mode.startsWith("shelf")) { sh->setVisible(true); sh->toFront(false); if (mode == "shelfopen") { sh->setCurrent(proc.getCurrentProgram()); sh->openFamily(1); } }
+    if (mode == "psg")
+    {
+        if (auto* pm = proc.apvts.getParameter("psgMode")) pm->setValueNotifyingHost(pm->convertTo0to1(1.0f));
+        for (auto* c : ed->getChildren())
+            if (auto* tb = dynamic_cast<juce::TextButton*>(c); tb && tb->getButtonText().startsWith("PSG")) { tb->setToggleState(true, juce::dontSendNotification); tb->onClick(); }
+        for (int i = 0; i < 3; ++i) juce::MessageManager::getInstance()->runDispatchLoopUntil(60);
+    }
     if (mode == "boot") juce::MessageManager::getInstance()->runDispatchLoopUntil(1000);
     auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f);
     if (mode == "menu")

@@ -62,7 +62,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - working-directory: plugins/decimul-fm/netbook
-        run: gcc -O2 -Wall -Wextra -o sintefm sintefm.c ym2612.c -lasound -lm
+        run: gcc -O2 -Wall -Wextra -o sintefm sintefm.c ym2612.c sn76489.c psgvoz.c -lasound -lm
       - uses: actions/upload-artifact@v4
         with:
           name: DecimuLabs-FM-netbook-codigo

@@ -15,10 +15,10 @@ sudo apt-get install -y gcc libc6-dev libasound2-dev alsa-utils
 
 echo "== 2/5 Armando el sinte en ~/sintefm =="
 mkdir -p "$HOME/sintefm"
-cp "$AQUI"/sintefm.c "$AQUI"/ym2612.c "$AQUI"/ym2612.h "$AQUI"/ym_tables.h "$AQUI"/presets.h "$AQUI"/desinstalar.sh "$HOME/sintefm/"
+cp "$AQUI"/sintefm.c "$AQUI"/ym2612.c "$AQUI"/ym2612.h "$AQUI"/ym_tables.h "$AQUI"/sn76489.c "$AQUI"/sn76489.h "$AQUI"/psgvoz.c "$AQUI"/psgvoz.h "$AQUI"/presets.h "$AQUI"/desinstalar.sh "$HOME/sintefm/"
 sed -i 's/\r$//' "$HOME/sintefm/desinstalar.sh"   # por si los archivos pasaron por Windows
 chmod +x "$HOME/sintefm/desinstalar.sh"
-( cd "$HOME/sintefm" && gcc -O2 -o sintefm sintefm.c ym2612.c -lasound -lm )
+( cd "$HOME/sintefm" && gcc -O2 -o sintefm sintefm.c ym2612.c sn76489.c psgvoz.c -lasound -lm )
 echo "   compilado: $HOME/sintefm/sintefm"
 
 echo "== 3/5 Permisos de audio y de apagado =="

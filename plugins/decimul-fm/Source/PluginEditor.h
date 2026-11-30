@@ -89,6 +89,7 @@ private:
     void addKnob(Knob& k, const juce::String& paramID, const juce::String& caption);
     void placeKnob(Knob& k, juce::Rectangle<int> cell);
     void refreshPresetBox();
+    void showPsg(bool on);
 
     DecimulFMProcessor& proc;
     // cobre redondeado a los 512 colores del chip de video
@@ -115,6 +116,15 @@ private:
 
     std::unique_ptr<fmui::RegisterView> regView;
     std::array<OpPanel, 4> ops;
+
+    // PSG: reemplaza a los operadores mientras está a la vista
+    juce::TextButton psgButton { "PSG" };
+    bool psgView = false;
+    juce::Rectangle<int> psgRect;
+    juce::ComboBox psgMode, psgNoise, psgNrate, psgStyle;
+    std::unique_ptr<ComboAttachment> psgModeAttach, psgNoiseAttach, psgNrateAttach;
+    std::array<Knob, 7> psgKnobs;
+    retro::PixelLabel psgNoiseLabel, psgNrateLabel;
     int lastProgram = -1;
 
     DecimuTooltips tips { *this };

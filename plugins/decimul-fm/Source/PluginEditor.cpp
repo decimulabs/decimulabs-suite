@@ -297,6 +297,71 @@ DecimulFMEditor::DecimulFMEditor(DecimulFMProcessor& p)
                  "SSG-EG: envolventes que se repiten, propias del chip (sierra, triángulo, una vez). Sirven para colchones que laten y texturas raras.");
     }
 
+    // ---- PSG ----
+    {
+        static const char* ids[7] = { "psgVol", "psgOct", "psgAtt", "psgDec", "psgSus", "psgRel", "psgNdec" };
+        static const char* pcaps[7] = { "VOL", "OCTAVE", "ATTACK", "DECAY", "SUSTAIN", "RELEASE", "NOISE HIT" };
+        static const char* en[7] = { "PSG level, 0 to 15 in 2 dB steps. 0 is loudest, like the chip.",
+            "Octave shift of the PSG against the FM, -2 to +2.",
+            "Attack: frames (1/60 s) per volume step while it fades in. 0 = instant.",
+            "Decay: frames per step while it falls to SUSTAIN. 0 = instant.",
+            "Sustain: how many steps below full it stays while you hold the key (15 = silent).",
+            "Release: frames per step after you let go. 0 = cuts at once.",
+            "How long the noise hit of each note lasts (frames per step)." };
+        static const char* es[7] = { "Volumen del PSG, 0 a 15 en escalones de 2 dB. 0 es lo más fuerte, como en el chip.",
+            "Corre de octava el PSG respecto del FM, -2 a +2.",
+            "Ataque: cuadros (1/60 s) por escalón mientras entra. 0 = de golpe.",
+            "Caída: cuadros por escalón mientras baja hasta SUSTAIN. 0 = de golpe.",
+            "Sostén: cuántos escalones baja mientras mantenés la tecla (15 = mudo).",
+            "Suelta: cuadros por escalón al soltar. 0 = corta en seco.",
+            "Cuánto dura el golpe de ruido de cada nota (cuadros por escalón)." };
+        for (int k = 0; k < 7; ++k) { addKnob(psgKnobs[(size_t) k], ids[k], pcaps[k]); tips.add(psgKnobs[(size_t) k].slider, en[k], es[k]); }
+        auto combo = [this](juce::ComboBox& c, const char* id, std::unique_ptr<ComboAttachment>& att)
+        {
+            if (auto* ch = dynamic_cast<juce::AudioParameterChoice*>(proc.apvts.getParameter(id))) c.addItemList(ch->choices, 1);
+            addAndMakeVisible(c);
+            att = std::make_unique<ComboAttachment>(proc.apvts, id, c);
+        };
+        combo(psgMode, "psgMode", psgModeAttach);
+        combo(psgNoise, "psgNoise", psgNoiseAttach);
+        combo(psgNrate, "psgNrate", psgNrateAttach);
+        psgNoiseLabel.set("NOISE", retro::md9(206, 206, 255));
+        psgNrateLabel.set("NOISE PITCH", retro::md9(206, 206, 255));
+        addAndMakeVisible(psgNoiseLabel); addAndMakeVisible(psgNrateLabel);
+        // estilos: vol, oct, att, dec, sus, rel, noise, ndec, nrate
+        static const struct { const char* name; int v[9]; } styles[] = {
+            { "Pure square", { 2, 0, 0, 0, 0, 1, 0, 1, 0 } }, { "Menu blip", { 1, 1, 0, 1, 15, 0, 0, 1, 0 } },
+            { "Short chiptune", { 2, 0, 0, 2, 7, 1, 0, 1, 0 } }, { "Slow pad", { 3, 0, 4, 6, 3, 5, 0, 1, 0 } },
+            { "Pulse bass", { 1, -1, 0, 4, 4, 1, 0, 1, 0 } }, { "Hi-hat on every note", { 3, 0, 0, 2, 15, 0, 1, 1, 0 } },
+            { "Snare", { 1, -1, 0, 1, 15, 0, 1, 2, 1 } }, { "Engine hum", { 4, -2, 0, 0, 0, 2, 2, 0, 3 } } };
+        psgStyle.setTextWhenNothingSelected("STYLES...");
+        for (int i = 0; i < (int) std::size(styles); ++i) psgStyle.addItem(styles[i].name, i + 1);
+        psgStyle.onChange = [this]
+        {
+            const int i = psgStyle.getSelectedId() - 1;
+            if (i < 0) return;
+            static const char* pid[9] = { "psgVol", "psgOct", "psgAtt", "psgDec", "psgSus", "psgRel", "psgNoise", "psgNdec", "psgNrate" };
+            for (int k = 0; k < 9; ++k)
+                if (auto* prm = proc.apvts.getParameter(pid[k])) prm->setValueNotifyingHost(prm->convertTo0to1((float) styles[i].v[k]));
+            if (auto* m = proc.apvts.getParameter("psgMode"); m && proc.apvts.getRawParameterValue("psgMode")->load() < 0.5f)
+                m->setValueNotifyingHost(m->convertTo0to1(1.0f));
+            psgStyle.setSelectedId(0, juce::dontSendNotification);
+        };
+        addAndMakeVisible(psgStyle);
+        tips.add(psgMode, "PSG: the console's second chip (3 square waves + noise). Off, layered under the FM, or alone.",
+                 "PSG: el segundo chip de la consola (3 ondas cuadradas + ruido). Apagado, en capa con el FM, o solo.");
+        tips.add(psgStyle, "Quick starting points for the PSG.", "Arranques rápidos para el PSG.");
+        tips.add(psgNoise, "Noise channel: a hit on every note. White = hiss (hi-hat, snare), periodic = buzzy tone.",
+                 "Canal de ruido: un golpe con cada nota. Blanco = soplido (platillo, caja), periódico = zumbido con tono.");
+        tips.add(psgNrate, "Noise pitch: three fixed ones, or following tone channel 3.", "Altura del ruido: tres fijas, o siguiendo al canal de tono 3.");
+        psgButton.setClickingTogglesState(true);
+        psgButton.onClick = [this] { showPsg(psgButton.getToggleState()); };
+        addAndMakeVisible(psgButton);
+        tips.add(psgButton, "Show the PSG (the console's other sound chip) instead of the FM operators.",
+                 "Mostrar el PSG (el otro chip de sonido de la consola) en lugar de los operadores FM.");
+        showPsg(false);
+    }
+
     // ---- textos de ayuda ----
     addAndMakeVisible(tips.getSwitch());
     tips.add(presetBox, "Factory sounds, grouped by family. Also selectable from your DAW's program list or with MIDI program change.",
@@ -353,6 +418,21 @@ DecimulFMEditor::DecimulFMEditor(DecimulFMProcessor& p)
     startTimerHz(20);
 }
 
+void DecimulFMEditor::showPsg(bool on)
+{
+    psgView = on;
+    for (auto& op : ops)
+    {
+        op.env->setVisible(! on); op.am.setVisible(! on); op.amLabel.setVisible(! on); op.ssg.setVisible(! on); op.roleLabel.setVisible(! on);
+        for (auto& k : op.knobs) { k.slider.setVisible(! on); k.label.setVisible(! on); }
+    }
+    for (auto& k : psgKnobs) { k.slider.setVisible(on); k.label.setVisible(on); }
+    for (juce::Component* c : { (juce::Component*) &psgMode, (juce::Component*) &psgNoise, (juce::Component*) &psgNrate, (juce::Component*) &psgStyle,
+                                (juce::Component*) &psgNoiseLabel, (juce::Component*) &psgNrateLabel })
+        c->setVisible(on);
+    repaint();
+}
+
 DecimulFMEditor::~DecimulFMEditor()
 {
     stopTimer();
@@ -391,6 +471,8 @@ void DecimulFMEditor::timerCallback()
     }
     regView->repaint();
     algSelector->repaint();
+    const bool psgOnSound = proc.apvts.getRawParameterValue("psgMode")->load() > 0.5f;
+    psgButton.setButtonText(psgOnSound ? "PSG ON" : "PSG");
 }
 
 void DecimulFMEditor::paint(juce::Graphics& g)
@@ -411,6 +493,18 @@ void DecimulFMEditor::paint(juce::Graphics& g)
     panel(topbarRect, grey); panel(algRect, grey); panel(lfoRect, grey); panel(regRect, grey);
 
     const int alg = (int) proc.apvts.getRawParameterValue("alg")->load();
+    if (psgView)
+    {
+        panel(psgRect, retro::md9(87, 144, 255).withAlpha(0.7f));
+        auto t = psgRect.reduced(18, 12);
+        auto title = t.removeFromTop(30);
+        retro::drawText(g, "PSG", title.removeFromLeft(80), 4, retro::md9(144, 206, 255));
+        retro::drawText(g, "SN76489 - 3 SQUARE WAVES + NOISE, 16 VOLUMES", title, 2, retro::md9(172, 172, 206));
+        auto info = t.removeFromBottom(60);
+        retro::drawText(g, "LIKE THE GAMES: A DRIVER MOVES THE VOLUME 60 TIMES PER SECOND, SO THE ENVELOPE GOES IN STEPS.", info.removeFromTop(24), 2, retro::md9(144, 144, 172));
+        retro::drawText(g, "ATTACK / DECAY / RELEASE = FRAMES PER STEP (0 = AT ONCE).  VOL 0 = LOUDEST.", info.removeFromTop(24), 2, retro::md9(144, 144, 172));
+    }
+    else
     for (int o = 0; o < 4; ++o)
     {
         const auto& op = ops[(size_t) o];
@@ -459,6 +553,8 @@ void DecimulFMEditor::resized()
         placeKnob(bendKnob, h.removeFromRight(62));
         h.removeFromRight(10);
         ladderButton.setBounds(h.removeFromRight(104).withSizeKeepingCentre(104, 30));
+        h.removeFromRight(8);
+        psgButton.setBounds(h.removeFromRight(96).withSizeKeepingCentre(96, 30));
         h.removeFromRight(12);
         // lo que queda: CARTUCHOS + selector (el selector se achica primero)
         shelfButton.setBounds(h.removeFromLeft(132).withSizeKeepingCentre(132, 30));
@@ -504,6 +600,29 @@ void DecimulFMEditor::resized()
         auto r = regRect.reduced(12, 8);
         regLabel.setBounds(r.removeFromTop(18));
         regView->setBounds(r);
+    }
+
+    // PSG (ocupa el lugar de los operadores)
+    psgRect = content;
+    {
+        auto a = psgRect.reduced(18, 12);
+        a.removeFromTop(40);   // título
+        auto top = a.removeFromTop(34);
+        psgMode.setBounds(top.removeFromLeft(260).reduced(0, 2));
+        top.removeFromLeft(12);
+        psgStyle.setBounds(top.removeFromLeft(260).reduced(0, 2));
+        a.removeFromTop(16);
+        auto info = a.removeFromBottom(60);
+        auto knobs = a.removeFromTop(juce::jmin(a.getHeight(), 140));
+        const int cw = knobs.getWidth() / 9;
+        for (int k = 0; k < 7; ++k) placeKnob(psgKnobs[(size_t) k], knobs.removeFromLeft(cw).reduced(4, 0));
+        auto nz = knobs.removeFromLeft(cw).reduced(4, 0);
+        psgNoiseLabel.setBounds(nz.removeFromTop(16));
+        psgNoise.setBounds(nz.withSizeKeepingCentre(nz.getWidth(), 30));
+        auto nr = knobs.reduced(4, 0);
+        psgNrateLabel.setBounds(nr.removeFromTop(16));
+        psgNrate.setBounds(nr.withSizeKeepingCentre(nr.getWidth(), 30));
+        juce::ignoreUnused(info);
     }
 
     // los 4 operadores

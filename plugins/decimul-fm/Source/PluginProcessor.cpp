@@ -21,6 +21,9 @@ DecimulFMProcessor::DecimulFMProcessor()
 {
     written.fill(-1);
     ym2612_reset(&chip, 48000.0);
+    sn76489_reset(&psg, 48000.0);
+    psgvoz_init(&psgVoz, &psg, 48000.0);
+    psgSent.fill(-999);
     setCurrentProgram(0);
 }
 
@@ -61,6 +64,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout DecimulFMProcessor::createPa
         ps.push_back(std::make_unique<AudioParameterBool>(ParameterID { opId(o, "am"), 1 }, n + "AM on", false));
         ps.push_back(std::make_unique<AudioParameterChoice>(ParameterID { opId(o, "ssg"), 1 }, n + "SSG-EG", ssgNames, 0));
     }
+    // PSG: el otro chip de la consola (3 cuadradas + ruido), tocado con un driver de 60 cuadros por segundo
+    ps.push_back(std::make_unique<AudioParameterChoice>(ParameterID { "psgMode", 1 }, "PSG mode", StringArray { "Off", "Layer FM + PSG", "PSG only" }, 0));
+    intP("psgVol", "PSG level (0 = loud)", 0, 15, 2);
+    intP("psgOct", "PSG octave", -2, 2, 0);
+    intP("psgAtt", "PSG attack (frames/step)", 0, 15, 0);
+    intP("psgDec", "PSG decay (frames/step)", 0, 15, 3);
+    intP("psgSus", "PSG sustain (attenuation)", 0, 15, 4);
+    intP("psgRel", "PSG release (frames/step)", 0, 15, 2);
+    ps.push_back(std::make_unique<AudioParameterChoice>(ParameterID { "psgNoise", 1 }, "PSG noise", StringArray { "off", "white", "periodic" }, 0));
+    intP("psgNdec", "PSG noise hit length", 0, 15, 1);
+    ps.push_back(std::make_unique<AudioParameterChoice>(ParameterID { "psgNrate", 1 }, "PSG noise pitch", StringArray { "high", "mid", "low", "tone 3" }, 0));
     return { ps.begin(), ps.end() };
 }
 
@@ -91,6 +105,10 @@ void DecimulFMProcessor::setCurrentProgram(int index)
 void DecimulFMProcessor::prepareToPlay(double sampleRate, int)
 {
     ym2612_reset(&chip, sampleRate);
+    sn76489_reset(&psg, sampleRate);
+    psgvoz_init(&psgVoz, &psg, sampleRate);
+    psgSent.fill(-999);
+    psgModeSent = 0;
     written.fill(-1);
     for (auto& v : voices) v = {};
     smGain.reset(sampleRate, 0.03);
@@ -144,6 +162,19 @@ void DecimulFMProcessor::syncRegisters(bool force)
     }
 }
 
+/** Lleva los parámetros del PSG al driver (solo lo que cambió). */
+void DecimulFMProcessor::syncPsg()
+{
+    static const char* ids[PV_COUNT] = { "psgVol", "psgOct", "psgAtt", "psgDec", "psgSus", "psgRel", "psgNoise", "psgNdec", "psgNrate" };
+    for (int k = 0; k < PV_COUNT; ++k)
+    {
+        const int v = (int) p(ids[k]);
+        if (psgSent[(size_t) k] != v) { psgSent[(size_t) k] = v; psgvoz_set(&psgVoz, k, v); }
+    }
+    const int mode = (int) p("psgMode");
+    if (mode != psgModeSent) { psgModeSent = mode; psgvoz_all_off(&psgVoz); }
+}
+
 void DecimulFMProcessor::setPitch(int c)
 {
     const double f = 440.0 * std::pow(2.0, (voices[(size_t) c].note - 69 + bendSemis) / 12.0);
@@ -163,6 +194,8 @@ static int keyByte(int c) { return c < 3 ? c : c + 1; }
 
 void DecimulFMProcessor::noteOn(int note)
 {
+    if (psgModeSent > 0) psgvoz_note_on(&psgVoz, note);
+    if (psgModeSent == 2) return;   // solo PSG
     int pick = -1;
     for (int c = 0; c < 6; ++c) if (voices[(size_t) c].note == note) pick = c;
     if (pick < 0)
@@ -183,6 +216,7 @@ void DecimulFMProcessor::noteOn(int note)
 
 void DecimulFMProcessor::noteOff(int note)
 {
+    psgvoz_note_off(&psgVoz, note);
     for (int c = 0; c < 6; ++c)
         if (voices[(size_t) c].note == note)
         {
@@ -194,6 +228,7 @@ void DecimulFMProcessor::noteOff(int note)
 void DecimulFMProcessor::allNotesOff()
 {
     for (int c = 0; c < 6; ++c) if (voices[(size_t) c].note >= 0) noteOff(voices[(size_t) c].note);
+    psgvoz_all_off(&psgVoz);
 }
 
 void DecimulFMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -201,6 +236,7 @@ void DecimulFMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
     juce::ScopedNoDenormals noDenormals;
     const int n = buffer.getNumSamples();
     syncRegisters(false);
+    syncPsg();
     smGain.setTargetValue(juce::Decibels::decibelsToGain(p("gain")));
 
     float* L = buffer.getWritePointer(0);
@@ -214,6 +250,8 @@ void DecimulFMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         {
             const int k = juce::jmin(end - pos, 4096);
             ym2612_render(&chip, L + pos, R ? R + pos : monoR, k);
+            psgvoz_advance(&psgVoz, k);
+            sn76489_mix(&psg, L + pos, R ? R + pos : monoR, k);
             if (! R) for (int i = 0; i < k; ++i) L[pos + i] = 0.5f * (L[pos + i] + monoR[i]);
             pos += k;
         }
@@ -230,6 +268,7 @@ void DecimulFMProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         {
             bendSemis = (float) (m.getPitchWheelValue() - 8192) / 8192.0f * p("bendRange");
             for (int c = 0; c < 6; ++c) if (voices[(size_t) c].note >= 0) setPitch(c);
+            psgvoz_bend(&psgVoz, bendSemis);
         }
         else if (m.isProgramChange()) { setCurrentProgram(m.getProgramChangeNumber() % numPresets); syncRegisters(false); }
     }

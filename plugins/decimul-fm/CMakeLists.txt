@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(DecimulFM VERSION 0.6.0 LANGUAGES C CXX)
+project(DecimulFM VERSION 0.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,6 +38,8 @@ target_sources(DecimulFM PRIVATE
     Source/PluginEditor.cpp
     Source/Retro.cpp
     Source/engine/ym2612.c
+    Source/engine/sn76489.c
+    Source/engine/psgvoz.c
 )
 
 target_compile_options(DecimulFM PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)

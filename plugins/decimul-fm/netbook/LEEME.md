@@ -25,6 +25,8 @@ netbook, un aparato.
 | + / - | Volumen |
 | Enter | Escuchar un acorde de prueba |
 | d | Prender/apagar la distorsión del DAC de la Mega Drive 1 |
+| p | PSG, el otro chip de la consola (3 ondas cuadradas): apagado → capa con el FM → solo PSG |
+| n | Ruido del PSG con cada nota: no → blanco (platillo) → periódico (zumbido) |
 | Tab | Tocar con el teclado de la netbook (Z S X D C V… y Q 2 W 3 E…). Tab o Esc para volver |
 | Espacio | Silencio (corta notas colgadas) |
 | a | Apagar la netbook |
