@@ -14,6 +14,33 @@ echo son propios (ver la sección v0.5 más abajo y `shared/Source/DecimuFx.h`).
 componentes) vive en [shared/](../../shared), no en este plugin — ver el README de la
 raíz del repo.
 
+## v1.0 — compresor que se nota, de-esser, banda de medios y presets (2026-11-30)
+
+Pedido de Marcelo: "revisá el compre, a veces no me doy cuenta qué hace" y "los efectos suben muy de golpe
+(la reverb sobre todo)".
+
+- **Dynamics nuevo** (`decimu::fx::AutoCompressor`): el de antes tenía el umbral fijo contado desde 0 dBFS
+  (AMOUNT 100 % = -24 dBFS), así que con una voz grabada a nivel normal casi no llegaba a comprimir. Ahora mide
+  el nivel promedio del material (~1.5 s, solo mientras suena) y pone el umbral relativo a ese promedio:
+  AMOUNT 0 no comprime, 50 % deja el umbral 3.5 dB debajo del promedio, 100 % 10 dB debajo. Makeup automático
+  (fijo para cada AMOUNT y modo). Glue 2:1 (20/120 ms), Snap 4:1 (5/80 ms), Squash 8:1 (1/200 ms). Medido:
+  comprime igual una voz a -30 dBFS que a -6 dBFS; empareja sílabas (8 dB de diferencia pasan a 5.7 con Glue
+  al 75 %); el volumen se mueve menos de 1.5 dB en todo el recorrido. **Medidor de reducción** (barra roja)
+  al lado del fader.
+- **De-Ess** (`decimu::fx::DeEsser`): compara la energía arriba de 4.5 kHz con la de toda la voz (no depende del
+  nivel de grabación) y baja solo los agudos cuando la "s" los hace dominar. Partición pasa-bajos + resto que
+  suma exacto (en 0 % sale idéntico). Medido: la "s" baja 10 dB y la vocal 0.00 dB, igual a -30 y -8 dBFS. Con
+  su medidor.
+- **Mid**: campana ajustable 150 Hz - 8 kHz, ±12 dB (Q 1), entre Low y High. Para sacar lo "encajonado"
+  (300-500 Hz) o sumar presencia (2-4 kHz).
+- **Curva de los efectos** (`decimu::fx::wetTaper`): Space A, Space B y Echo pasan de lineal a cuadrática
+  (10 % = -40 dB, 30 % = -21 dB, 50 % = -12 dB). Antes al 10 % ya se oía fuerte. Las sesiones guardadas con
+  efectos altos van a sonar con menos efecto: subir el fader.
+- **Presets de fábrica + A/B** (`shared/Source/DecimuPresetBar.h`): Voz pop, Voz íntima, Voz rock, Podcast /
+  locución, Acústica limpia, Acústica con aire, Coros.
+- Cadena: Input → Low → High → **Mid** → **De-Ess** → Dynamics → (Space A, Space B, Echo) → Blend → Output → Limiter.
+- Ventana 1400×580 (8 módulos).
+
 ## v0.6 — limiter de salida (2026-10-18)
 
 Una sola perilla rotativa nueva, **LIMIT** (parámetro `limThreshold`, -24 a 0 dB, default 0), arriba del fader

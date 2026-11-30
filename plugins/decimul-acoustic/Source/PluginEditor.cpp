@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
+#include "Presets.h"
 
 void DecimulAcousticEditor::setupFader(juce::Slider& slider, juce::Label& label, const juce::String& text)
 {
@@ -47,6 +48,9 @@ DecimulAcousticEditor::DecimulAcousticEditor(DecimulAcousticProcessor& p)
     setupFader(lowSlider, lowLabel, "Low");
     setupFader(highSlider, highLabel, "High");
     setupFader(compSlider, compLabel, "Dynamics");
+    setupFader(midSlider, midLabel, "Mid");
+    setupFader(deEssSlider, deEssLabel, "De-Ess");
+    setupKnob(midFreqKnob);
     setupFader(spaceASlider, spaceALabel, "Space A");
     setupFader(spaceBSlider, spaceBLabel, "Space B");
     setupFader(echoSlider, echoLabel, "Echo");
@@ -70,6 +74,7 @@ DecimulAcousticEditor::DecimulAcousticEditor(DecimulAcousticProcessor& p)
     setupKnobLabel(spaceBKnobLabel, "PRE-DELAY");
     setupKnobLabel(echoKnobLabel, "FEEDBACK");
     setupKnobLabel(limitLabel, "LIMIT");
+    setupKnobLabel(midKnobLabel, "FREQ");
 
     setupSelector(lowModeSel, { "Warm", "Deep", "Air-Cut" }, ParamIDs::lowMode);
     setupSelector(highModeSel, { "Silk", "Sheen", "Crisp" }, ParamIDs::highMode);
@@ -79,7 +84,7 @@ DecimulAcousticEditor::DecimulAcousticEditor(DecimulAcousticProcessor& p)
     setupSelector(echoDivisionSel, { "Slap", "8th", "Quarter" }, ParamIDs::echoDivision);
 
     // LEDs clickeables: on/off de todo el módulo (generalizado desde el testing de Guitars).
-    for (auto* led : { &lowLedBtn, &highLedBtn, &compLedBtn, &spaceALedBtn, &spaceBLedBtn, &echoLedBtn })
+    for (auto* led : { &lowLedBtn, &highLedBtn, &compLedBtn, &spaceALedBtn, &spaceBLedBtn, &echoLedBtn, &midLedBtn, &deEssLedBtn })
         addAndMakeVisible(led);
 
     addAndMakeVisible(bypassButton);
@@ -89,6 +94,7 @@ DecimulAcousticEditor::DecimulAcousticEditor(DecimulAcousticProcessor& p)
     // Toggle de sync, generalizado desde Guitars (2da ronda de testing: "el BPM manual
     // no influye en nada" — es porque el host manda cuando da un tempo válido; este
     // switch deja forzar el manual/Tap). No es parámetro APVTS.
+    hostSyncButton.setClickingTogglesState(true);
     hostSyncButton.setToggleState(processorRef.hostSyncEnabled.load(), juce::dontSendNotification);
     hostSyncButton.onClick = [this] { processorRef.hostSyncEnabled.store(hostSyncButton.getToggleState()); };
     addAndMakeVisible(hostSyncButton);
@@ -111,6 +117,13 @@ DecimulAcousticEditor::DecimulAcousticEditor(DecimulAcousticProcessor& p)
     };
     addAndMakeVisible(bpmLabel);
 
+    addAndMakeVisible(compGrMeter);
+    addAndMakeVisible(deEssGrMeter);
+    deEssGrMeter.setRange(12.0f);
+    presetBar = std::make_unique<DecimuPresetBar>(processorRef.apvts, acousticPresets());
+    addAndMakeVisible(*presetBar);
+    toneView = std::make_unique<ToneCurveView>(processorRef.apvts);
+    addAndMakeVisible(*toneView);
     addAndMakeVisible(inputMeter);
     addAndMakeVisible(outputMeter);
     addAndMakeVisible(vuArc);
@@ -137,6 +150,11 @@ DecimulAcousticEditor::DecimulAcousticEditor(DecimulAcousticProcessor& p)
     spaceAEnabledAttach  = std::make_unique<ButtonAttachment>(apvts, ParamIDs::spaceAEnabled, spaceALedBtn);
     spaceBEnabledAttach  = std::make_unique<ButtonAttachment>(apvts, ParamIDs::spaceBEnabled, spaceBLedBtn);
     echoEnabledAttach    = std::make_unique<ButtonAttachment>(apvts, ParamIDs::echoEnabled, echoLedBtn);
+    midAttach            = std::make_unique<SliderAttachment>(apvts, ParamIDs::midGain, midSlider);
+    midFreqAttach        = std::make_unique<SliderAttachment>(apvts, ParamIDs::midFreq, midFreqKnob);
+    deEssAttach          = std::make_unique<SliderAttachment>(apvts, ParamIDs::deEss, deEssSlider);
+    midEnabledAttach     = std::make_unique<ButtonAttachment>(apvts, ParamIDs::midEnabled, midLedBtn);
+    deEssEnabledAttach   = std::make_unique<ButtonAttachment>(apvts, ParamIDs::deEssEnabled, deEssLedBtn);
 
     // ---- Tooltips: inglés por defecto; el botón EN/ES de abajo los pasa a español ----
     addAndMakeVisible(tips.getSwitch());
@@ -155,15 +173,31 @@ DecimulAcousticEditor::DecimulAcousticEditor(DecimulAcousticProcessor& p)
              "Carácter de High = frecuencia del shelf: Silk 8 kHz, Sheen 5 kHz, Crisp 10 kHz.");
     tips.add(highLedBtn, "High on/off. Switches the whole module off without touching its fader.",
              "High on/off. Apaga el módulo entero sin tocar su fader.");
-    tips.add(compSlider, "Dynamics: compression amount, 0 to 100 %. More amount = lower threshold and a little makeup gain.",
-             "Dynamics: cantidad de compresión, 0 a 100 %. Más cantidad = umbral más bajo y un poco de ganancia de compensación.");
+    tips.add(compSlider, "Dynamics: how much it evens out the vocal, 0 to 100 %. It works the same whether the track was recorded quiet or loud (the threshold follows the average level) and the volume is compensated automatically. The red bar shows how many dB it is turning down: 2-4 dB is natural, 6-10 dB is very compressed.",
+             "Dynamics: cuánto empareja la voz, 0 a 100 %. Funciona igual si la pista se grabó baja o alta (el umbral sigue al nivel promedio) y el volumen se compensa solo. La barra roja muestra cuántos dB está bajando: 2-4 dB es natural, 6-10 dB es muy comprimido.");
+    tips.add(compGrMeter, "How many dB the compressor is turning down right now.", "Cuántos dB está bajando el compresor en este momento.");
+    tips.add(midSlider, "Mid: bell boost or cut, +/-12 dB, at the frequency of the knob above. Cut around 300-500 Hz to remove the boxy sound; boost 2-4 kHz for presence.",
+             "Mid: realce o recorte en campana, +/-12 dB, en la frecuencia de la perilla de arriba. Recortá cerca de 300-500 Hz para sacar lo 'encajonado'; subí 2-4 kHz para presencia.");
+    tips.add(midFreqKnob, "Mid frequency, 150 Hz to 8 kHz.", "Frecuencia de Mid, 150 Hz a 8 kHz.");
+    tips.add(midLedBtn, "Mid on/off.", "Mid on/off.");
+    tips.add(deEssSlider, "De-Ess: turns down the harsh 's' and 'sh' sounds only when they appear, 0 to 100 %. It compares the highs with the whole voice, so it does not depend on the recording level. 30-50 % is usually enough.",
+             "De-Ess: baja las 's' y 'sh' molestas solo cuando aparecen, 0 a 100 %. Compara los agudos con toda la voz, así no depende del nivel de grabación. Con 30-50 % suele alcanzar.");
+    tips.add(deEssGrMeter, "How many dB the de-esser is turning down the highs right now.", "Cuántos dB está bajando los agudos el de-esser en este momento.");
+    tips.add(deEssLedBtn, "De-Ess on/off.", "De-Ess on/off.");
+    tips.add(presetBar->getBox(), "Factory presets: a starting point for vocals, podcast and acoustic guitar. Then adjust to taste.",
+             "Presets de fábrica: un punto de partida para voces, podcast y guitarra acústica. Después ajustá a gusto.");
+    tips.add(presetBar->getSlotButton(0), "A/B: two settings to compare. Switching saves the current one and loads the other (the first time B starts as a copy of A).",
+             "A/B: dos ajustes para comparar. Al cambiar se guarda el actual y se carga el otro (la primera vez B arranca como copia de A).");
+    tips.add(presetBar->getSlotButton(1), "A/B: two settings to compare.", "A/B: dos ajustes para comparar.");
+    tips.add(*toneView, "What the EQ is doing: Low, Mid and High together (+/-12 dB, 30 Hz to 18 kHz).",
+             "Lo que hace el ecualizador: Low, Mid y High juntos (+/-12 dB, de 30 Hz a 18 kHz).");
     tips.add(compModeSel, "Compressor character: Glue (2:1, slow and smooth), Snap (4:1, fast attack), Squash (8:1, very fast and heavy).",
              "Carácter del compresor: Glue (2:1, lento y suave), Snap (4:1, ataque rápido), Squash (8:1, muy rápido y pesado).");
     tips.add(compLedBtn, "Dynamics on/off. Switches the whole module off without touching its fader.",
              "Dynamics on/off. Apaga el módulo entero sin tocar su fader.");
 
-    tips.add(spaceASlider, "Space A: level of reverb A, 0 to 100 %. A and B run in parallel.",
-             "Space A: nivel de la reverb A, 0 a 100 %. A y B corren en paralelo.");
+    tips.add(spaceASlider, "Space A: level of reverb A, 0 to 100 %. A and B run in parallel. The curve is gentle: 20-40 % is a normal amount.",
+             "Space A: nivel de la reverb A, 0 a 100 %. A y B corren en paralelo. La curva es suave: 20-40 % es una cantidad normal.");
     tips.add(spaceATypeSel, "Reverb A size: Room, Hall or Cathedral.",
              "Tamaño de la reverb A: Room (sala), Hall o Cathedral (catedral).");
     tips.add(spaceAPreDelayKnob, "Pre-delay of reverb A, 0 to 500 ms: time before the reverb starts.",
@@ -202,8 +236,11 @@ DecimulAcousticEditor::DecimulAcousticEditor(DecimulAcousticProcessor& p)
     tips.add(hostSyncButton, "SYNC on: the host tempo wins when it is available (default). Off: forces the manual BPM / TAP even with a host.",
              "SYNC on: manda el tempo del host cuando está disponible (default). Off: fuerza el BPM manual / TAP aunque haya host.");
 
-    setSize(1180, 560);
-    setResizable(true, true);
+    content.adoptChildrenOf(*this, [this](juce::Graphics& g) { paintContent(g); });
+    tips.add(content.getSizeButton(), "Window size: 75, 100, 125 or 150 %. You can also drag the corner.",
+             "Tamaño de la ventana: 75, 100, 125 o 150 %. También se puede arrastrar la esquina.");
+    content.setupResizing(*this);
+    setSize(1400, 580);
     startTimerHz(30);
 }
 
@@ -213,9 +250,9 @@ DecimulAcousticEditor::~DecimulAcousticEditor()
     setLookAndFeel(nullptr);
 }
 
-void DecimulAcousticEditor::paint(juce::Graphics& g)
+void DecimulAcousticEditor::paintContent(juce::Graphics& g)
 {
-    auto full = getLocalBounds().toFloat();
+    auto full = content.base().toFloat();
     DecimuChrome::paintChassisBackground(g, full, 14.0f);
     DecimuChrome::paintRackHandles(g, full);
     DecimuChrome::paintCornerScrews(g, full, 12.0f);
@@ -241,23 +278,54 @@ void DecimulAcousticEditor::paint(juce::Graphics& g)
     }
     if (wordmarkImage.isValid())
     {
-        auto wordmarkArea = logoArea.withSizeKeepingCentre(
-            juce::jmin(logoArea.getWidth(), 200), logoArea.getHeight() - 14);
+        auto wordmarkArea = logoArea.removeFromLeft(juce::jmin(logoArea.getWidth(), 200)).reduced(0, 7);
         g.drawImage(wordmarkImage, wordmarkArea.toFloat(), juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid);
+        logoArea.removeFromLeft(18);
+    }
+    // 1.0: nombre y versión, como en el resto de la suite
+    g.setColour(DecimuColours::accentPrimary);
+    g.setFont(lookAndFeel.monoFont(22.0f));
+    g.drawText("ACOUSTIC", logoArea, juce::Justification::centredLeft);
+    {
+        const int nameW = juce::GlyphArrangement::getStringWidthInt(lookAndFeel.monoFont(22.0f), "ACOUSTIC");
+        g.setColour(DecimuColours::textMuted);
+        g.setFont(lookAndFeel.monoFont(15.0f));
+        g.drawText("1.0", logoArea.withTrimmedLeft(nameW + 10), juce::Justification::centredLeft);
+    }
+
+    // 1.0: títulos de sección
+    g.setFont(lookAndFeel.monoFont(13.0f));
+    for (const auto& s : sections)
+    {
+        auto a = s.area.reduced(6, 0);
+        g.setColour(DecimuColours::accentPrimary.withAlpha(0.35f));
+        g.drawHorizontalLine(a.getCentreY(), (float) a.getX(), (float) a.getRight());
+        const int tw = juce::GlyphArrangement::getStringWidthInt(lookAndFeel.monoFont(13.0f), s.name) + 16;
+        g.setColour(DecimuColours::panel);
+        g.fillRect(a.withSizeKeepingCentre(tw, a.getHeight()));
+        g.setColour(DecimuColours::accentPrimary.withAlpha(0.85f));
+        g.drawText(s.name, a, juce::Justification::centred);
     }
 
     g.setColour(DecimuColours::textMuted);
     g.setFont(lookAndFeel.monoFont(13.0f));
-    auto footer = getLocalBounds().removeFromBottom(22).reduced(16, 3);
+    auto footer = content.base().removeFromBottom(22).reduced(16, 3);
     g.drawText("DECIMULABS - ACOUSTIC - GPLv3", footer, juce::Justification::centredLeft);
     g.drawText("decimulabs.com", footer, juce::Justification::centredRight);
 }
 
 void DecimulAcousticEditor::resized()
 {
-    tips.layout(getLocalBounds());
+    content.fit(*this);
+    layoutContent();
+}
 
-    auto content = getLocalBounds().reduced(22, 18);
+void DecimulAcousticEditor::layoutContent()
+{
+    tips.layout(content.base());
+    content.getSizeButton().setBounds(content.base().removeFromBottom(22).reduced(16, 2).removeFromRight(190).removeFromLeft(54));
+
+    auto content = this->content.base().reduced(22, 18);
 
     topbarRect = content.removeFromTop(54);
     content.removeFromTop(10);
@@ -268,9 +336,14 @@ void DecimulAcousticEditor::resized()
     bypassButton.setBounds(header.removeFromRight(110));
     vuArc.setBounds(header.removeFromRight(96).reduced(2));
     header.removeFromRight(10);
+    header.removeFromRight(14);
+    presetBar->setBounds(header.removeFromRight(juce::jmin(330, header.getWidth() / 2)).reduced(0, 6));
+    header.removeFromRight(14);
+    toneView->setBounds(header.removeFromRight(200).reduced(0, 1));
+    header.removeFromRight(10);
     headerLogoArea = header;
 
-    // --- Compartimentos: Input | banco principal (6 módulos) | Blend | Output ---
+    // --- Compartimentos: Input | banco principal (8 módulos) | Blend | Output ---
     constexpr int sideW = 108;
     inputCompRect = content.removeFromLeft(sideW);
     content.removeFromLeft(8);
@@ -290,9 +363,16 @@ void DecimulAcousticEditor::resized()
         inputSlider.setBounds(col);
     }
 
-    // --- Banco principal: 6 columnas ---
+    // --- Banco principal: 8 columnas (v0.7: + Mid y De-Ess) ---
     auto mainArea = mainCompRect.reduced(8);
-    const int colW = mainArea.getWidth() / 6;
+    auto sectionRow = mainArea.removeFromTop(18);
+    const int colW = mainArea.getWidth() / 8;
+    {
+        sections.clear();
+        sections.push_back({ sectionRow.withX(mainArea.getX()).withWidth(colW * 3), "TONE" });
+        sections.push_back({ sectionRow.withX(mainArea.getX() + colW * 3).withWidth(colW * 2), "DYNAMICS" });
+        sections.push_back({ sectionRow.withX(mainArea.getX() + colW * 5).withWidth(mainArea.getWidth() - colW * 5), "SPACE" });
+    }
 
     // Tamaño de LED subido de 8x8 a 18x18 (área clickeable de 22px, antes 10px) —
     // generalizado desde Guitars (2da ronda de testing: costaba apuntar justo con el
@@ -338,9 +418,46 @@ void DecimulAcousticEditor::resized()
         slider.setBounds(col);
     };
 
+    // Mid: LED + perilla de frecuencia + fader (sin selector)
+    auto layoutMid = [&](juce::Rectangle<int> col)
+    {
+        col = col.reduced(4);
+        midLabel.setBounds(col.removeFromBottom(20));
+        midLedBtn.setBounds(col.removeFromTop(ledAreaH).withSizeKeepingCentre(ledSize, ledSize));
+        midFreqKnob.setBounds(col.removeFromTop(52).withSizeKeepingCentre(46, 46));
+        midKnobLabel.setBounds(col.removeFromTop(14));
+        col.removeFromTop(34);
+        midSlider.setBounds(col);
+    };
+    // fader + medidor de reducción al costado
+    auto withGr = [&](juce::Rectangle<int> col, DecimuGrMeter& meter)
+    {
+        auto c = col.reduced(4);
+        c.removeFromBottom(20);
+        c.removeFromTop(ledAreaH + 48);
+        meter.setBounds(c.removeFromRight(24).reduced(0, 4));
+        return col.withTrimmedRight(26);
+    };
+
     layoutSimpleModule(mainArea.removeFromLeft(colW), lowLedBtn, lowModeSel, lowSlider, lowLabel);
+    layoutMid(mainArea.removeFromLeft(colW));
     layoutSimpleModule(mainArea.removeFromLeft(colW), highLedBtn, highModeSel, highSlider, highLabel);
-    layoutSimpleModule(mainArea.removeFromLeft(colW), compLedBtn, compModeSel, compSlider, compLabel);
+    {
+        auto col = mainArea.removeFromLeft(colW);
+        auto c = col.reduced(4);
+        deEssLabel.setBounds(c.removeFromBottom(20));
+        deEssLedBtn.setBounds(c.removeFromTop(ledAreaH).withSizeKeepingCentre(ledSize, ledSize));
+        c.removeFromTop(48);
+        deEssGrMeter.setBounds(c.removeFromRight(26).reduced(0, 4));
+        deEssSlider.setBounds(c);
+    }
+    {
+        auto col = mainArea.removeFromLeft(colW);
+        const auto full = col;
+        col = withGr(col, compGrMeter);
+        layoutSimpleModule(col, compLedBtn, compModeSel, compSlider, compLabel);
+        compLabel.setBounds(full.reduced(4).removeFromBottom(20));
+    }
 
     spaceACompRect = mainArea.removeFromLeft(colW);
     layoutKnobModule(spaceACompRect, spaceALedBtn, spaceAPreDelayKnob, spaceAKnobLabel,
@@ -409,4 +526,21 @@ void DecimulAcousticEditor::timerCallback()
     spaceATypeSel.setSelectedIndex((int) apvts.getRawParameterValue(ParamIDs::spaceAType)->load());
     spaceBTypeSel.setSelectedIndex((int) apvts.getRawParameterValue(ParamIDs::spaceBType)->load());
     echoDivisionSel.setSelectedIndex((int) apvts.getRawParameterValue(ParamIDs::echoDivision)->load());
+
+    compGrMeter.setReduction(processorRef.gainReductionDb.load());
+    deEssGrMeter.setReduction(processorRef.deEssReductionDb.load());
+
+    // 1.0: la pantalla de tono y los módulos apagados se atenúan (se ve de un vistazo qué suena)
+    toneView->setSampleRate(processorRef.getSampleRate());
+    toneView->repaint();
+    auto en = [&](const juce::String& id) { return apvts.getRawParameterValue(id)->load() > 0.5f; };
+    auto dim = [](bool on, std::initializer_list<juce::Component*> cs) { for (auto* c : cs) c->setAlpha(on ? 1.0f : 0.3f); };
+    dim(en(ParamIDs::lowEnabled), { &lowSlider, &lowModeSel, &lowLabel });
+    dim(en(ParamIDs::midEnabled), { &midSlider, &midFreqKnob, &midKnobLabel, &midLabel });
+    dim(en(ParamIDs::highEnabled), { &highSlider, &highModeSel, &highLabel });
+    dim(en(ParamIDs::deEssEnabled), { &deEssSlider, &deEssGrMeter, &deEssLabel });
+    dim(en(ParamIDs::compEnabled), { &compSlider, &compModeSel, &compGrMeter, &compLabel });
+    dim(en(ParamIDs::spaceAEnabled), { &spaceASlider, &spaceAPreDelayKnob, &spaceAKnobLabel, &spaceATypeSel, &spaceALabel });
+    dim(en(ParamIDs::spaceBEnabled), { &spaceBSlider, &spaceBPreDelayKnob, &spaceBKnobLabel, &spaceBTypeSel, &spaceBLabel });
+    dim(en(ParamIDs::echoEnabled), { &echoSlider, &echoFeedbackKnob, &echoKnobLabel, &echoDivisionSel, &echoLabel });
 }

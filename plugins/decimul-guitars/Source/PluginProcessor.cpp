@@ -16,7 +16,7 @@ DecimulGuitarsProcessor::DecimulGuitarsProcessor()
     computeDriveTable();
 }
 
-DecimulGuitarsProcessor::~DecimulGuitarsProcessor() = default;
+DecimulGuitarsProcessor::~DecimulGuitarsProcessor() { stopTimer(); }
 
 juce::AudioProcessorValueTreeState::ParameterLayout DecimulGuitarsProcessor::createParameterLayout()
 {
@@ -36,8 +36,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout DecimulGuitarsProcessor::cre
     params.push_back(std::make_unique<AudioParameterChoice>(
         pid(ParamIDs::gateMode), "Gate Character", StringArray { "Fast", "Med", "Slow" }, 0));
 
+    // v1.0: Comp, antes del drive (como un pedal compresor)
+    params.push_back(std::make_unique<AudioParameterFloat>(
+        pid(ParamIDs::compAmount), "Comp", pctRange, 0.0f, pctAttr));
+    params.push_back(std::make_unique<AudioParameterChoice>(
+        pid(ParamIDs::compMode), "Comp Character", StringArray { "Smooth", "Sustain", "Squash" }, 0));
+    params.push_back(std::make_unique<AudioParameterBool>(
+        pid(ParamIDs::compEnabled), "Comp Enabled", true));
+
     params.push_back(std::make_unique<AudioParameterFloat>(
         pid(ParamIDs::driveAmount), "Drive", pctRange, 0.0f, pctAttr));
+    params.push_back(std::make_unique<AudioParameterFloat>(
+        pid(ParamIDs::driveTight), "Tight", pctRange, 0.0f, pctAttr));
     params.push_back(std::make_unique<AudioParameterChoice>(
         pid(ParamIDs::driveMode), "Drive Character", StringArray { "Tube", "Fuzz", "Boost" }, 0));
     params.push_back(std::make_unique<AudioParameterBool>(
@@ -56,7 +66,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout DecimulGuitarsProcessor::cre
     // Cab es on/off (no blend): o está 100% aplicado o no hace nada — mezclar
     // "un poco" de color de gabinete no tiene sentido sonoro (feedback de testing).
     params.push_back(std::make_unique<AudioParameterChoice>(
-        pid(ParamIDs::cabMode), "Cab Character", StringArray { "Combo", "Stack", "DI" }, 0));
+        pid(ParamIDs::cabMode), "Cab Character",
+        StringArray { "Combo 1x12", "Stack 4x12", "DI", "Open 2x12", "Bright 1x10", "Custom IR" }, 0));   // v1.0 (respeta los índices de la v0.6)
     params.push_back(std::make_unique<AudioParameterBool>(
         pid(ParamIDs::cabEnabled), "Cab Enabled", false));
 
@@ -111,12 +122,22 @@ juce::AudioProcessorValueTreeState::ParameterLayout DecimulGuitarsProcessor::cre
 
 namespace
 {
-    // Curvas del Drive (iguales a las de siempre; ahora sin std::function).
+    // Curvas del Drive. v1.0: Tube asimétrica (suma armónicos pares, más "valvular") y Fuzz nuevo
+    // (recorta firme y distinto arriba y abajo); la continua que generan la saca un DC blocker.
     inline float shapeSample(int mode, float x)
     {
-        if (mode == 0) return std::tanh(x);                                         // Tube
-        if (mode == 1) return x >= 0.0f ? 1.0f - std::exp(-x) : -1.0f + std::exp(x); // Fuzz
-        return std::tanh(x * 0.35f);                                                // Boost
+        if (mode == 0)                                                                // Tube
+        {
+            constexpr float b = 0.3f;
+            static const float tb = std::tanh(b);
+            return (std::tanh(x + b) - tb) / (1.0f - tb * tb) * 0.75f;
+        }
+        if (mode == 1)                                                                // Fuzz
+        {
+            if (x >= 0.0f) { const float x2 = x * x; return x / std::sqrt(std::sqrt(1.0f + x2 * x2)); }
+            return 0.8f * std::tanh(1.6f * x);
+        }
+        return std::tanh(x * 0.35f);                                                  // Boost
     }
 }
 
@@ -185,9 +206,15 @@ void DecimulGuitarsProcessor::prepareToPlay(double sampleRate, int samplesPerBlo
     toneLowShelf.prepare(sampleRate, Band::Type::lowShelf);
     toneHighShelf.prepare(sampleRate, Band::Type::highShelf);
     toneMidPeak.prepare(sampleRate, Band::Type::peak, 1.0f);
-    for (auto& f : cabLowCut) f.prepare(sampleRate, Band::Type::highpass);
-    for (auto& f : cabHighCut) f.prepare(sampleRate, Band::Type::lowpass);
-    cabPresence.prepare(sampleRate, Band::Type::peak, 1.0f);
+    tightHp.prepare(sampleRate, Band::Type::highpass);
+    dcX[0] = dcX[1] = dcY[0] = dcY[1] = 0.0f;
+    compressor.prepare(sampleRate);
+    cabConv.prepare(spec);
+    cabConv.reset();
+    loadedCabModel = -1;
+    syncCab();
+    tunerFifo.reset();
+    startTimerHz(10);
 
     chorusFlanger.prepare(sampleRate);
     phaser.prepare(sampleRate);
@@ -343,6 +370,39 @@ void DecimulGuitarsProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
                                              - juce::Decibels::gainToDecibels(postMag)));
     }
 
+    // --- Afinador (v1.0): la entrada (después del gate) va a la UI ---
+    {
+        int s1 = 0, z1 = 0, s2 = 0, z2 = 0;
+        tunerFifo.prepareToWrite(numSamples, s1, z1, s2, z2);
+        const float* src = buffer.getReadPointer(0);
+        for (int i = 0; i < z1; ++i) tunerBuffer[(size_t) (s1 + i)] = src[i];
+        for (int i = 0; i < z2; ++i) tunerBuffer[(size_t) (s2 + i)] = src[z1 + i];
+        tunerFifo.finishedWrite(z1 + z2);
+    }
+
+    // --- Comp (v1.0): una perilla, umbral relativo al nivel promedio, makeup automático ---
+    if (apvts.getRawParameterValue(ParamIDs::compEnabled)->load() > 0.5f)
+    {
+        static const decimu::fx::AutoCompressor::Mode modes[3] = {
+            { 2.5f, 15.0f, 150.0f, 6.0f, 10.0f },   // Smooth: empareja sin que se note
+            { 4.0f, 8.0f, 400.0f, 4.0f, 5.0f },     // Sustain: estira las notas (pedal compresor clásico)
+            { 10.0f, 1.0f, 120.0f, 2.0f, 1.0f } };  // Squash: aplasta el ataque (country, funk)
+        compressor.setMode(modes[juce::jlimit(0, 2, (int) apvts.getRawParameterValue(ParamIDs::compMode)->load())]);
+        compressor.setAmount(apvts.getRawParameterValue(ParamIDs::compAmount)->load() / 100.0f);
+        compressor.process(buffer.getWritePointer(0), numChannels > 1 ? buffer.getWritePointer(1) : nullptr, numSamples);
+        compReductionDb.store(compressor.getGainReductionDb());
+    }
+    else
+        compReductionDb.store(0.0f);
+
+    // --- TIGHT (v1.0): pasa-altos antes del drive, 20 Hz (nada) a 400 Hz ---
+    {
+        const float tight = apvts.getRawParameterValue(ParamIDs::driveTight)->load() / 100.0f;
+        tightHp.set(20.0f * std::pow(20.0f, tight), 0.0f);
+        if (tight > 0.001f)
+            tightHp.process(buffer.getWritePointer(0), numChannels > 1 ? buffer.getWritePointer(1) : nullptr, numSamples);
+    }
+
     // --- Drive: pre-gain+waveshaper SIEMPRE pasan por oversampling 4x (ver nota en el
     // .h) para que el pre-gain alto de Tube/Fuzz no aliasee. Sube/baja siempre (no solo
     // con Drive activo) para que la latencia del plugin sea constante. v0.5: la ganancia
@@ -383,6 +443,20 @@ void DecimulGuitarsProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
         }
 
         driveOversampling.processSamplesDown(block);
+
+        // DC blocker (~7 Hz): las curvas asimétricas generan continua
+        for (int ch = 0; ch < juce::jmin(2, numChannels); ++ch)
+        {
+            float* d = buffer.getWritePointer(ch);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float x = d[i];
+                const float y = x - dcX[ch] + 0.999f * dcY[ch];
+                dcX[ch] = x;
+                dcY[ch] = y;
+                d[i] = y;
+            }
+        }
     }
 
     float* chL = buffer.getWritePointer(0);
@@ -411,23 +485,18 @@ void DecimulGuitarsProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     // Doble pasada por cada filtro (4º orden, ~24dB/oct) para una caída más parecida
     // a un speaker real que la pendiente suave (2º orden) de la primera versión.
     // Aproximación con EQ fija, sigue sin ser un cab-sim con impulse response. ---
+    // v1.0: convolución con el IR del gabinete (modelado o el que cargó el usuario).
     if (apvts.getRawParameterValue(ParamIDs::cabEnabled)->load() > 0.5f)
     {
         const int mode = (int) apvts.getRawParameterValue(ParamIDs::cabMode)->load();
-
-        if (mode != 2) // DI = sin coloración de cab
+        const bool usable = mode != cab::di && (mode != cab::custom || customIrLoaded);
+        if (usable)
         {
-            const float lowCutFreq = mode == 0 ? 120.0f : 90.0f;
-            const float highCutFreq = mode == 0 ? 6500.0f : 5500.0f;
-            const float presenceFreq = mode == 0 ? 3000.0f : 2500.0f;
-            const float presenceGainDb = mode == 0 ? 2.0f : 3.0f;
-
-            for (auto& f : cabLowCut)  { f.set(lowCutFreq, 0.0f);  f.process(chL, chR, numSamples); }  // doble pasada: 4º orden
-            for (auto& f : cabHighCut) { f.set(highCutFreq, 0.0f); f.process(chL, chR, numSamples); }
-            cabPresence.set(presenceFreq, presenceGainDb);
-            cabPresence.process(chL, chR, numSamples);
+            juce::dsp::AudioBlock<float> block(buffer);
+            cabConv.process(juce::dsp::ProcessContextReplacing<float>(block));
         }
     }
+    juce::ignoreUnused(chL, chR);
 
     // A partir de acá, `buffer` es el "core" (Gate->Drive->Tone->Cab aplicados),
     // SIEMPRE 100% activo — Blend no lo toca. Dry tap para Blend: recién ahora,
@@ -453,7 +522,7 @@ void DecimulGuitarsProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
             const auto& p = kSpace[juce::jlimit(0, 2, (int) apvts.getRawParameterValue(ParamIDs::spaceMode)->load())];
 
             space.setPreset(p.size, p.rt60, p.hf, p.er, p.mod, p.width);
-            space.setActive(enabled && mix > 0.0001f, mix);
+            space.setActive(enabled && mix > 0.0001f, decimu::fx::wetTaper(mix));   // v1.0: curva cuadrática
             spacePreDelay.setMs(apvts.getRawParameterValue(ParamIDs::spacePreDelay)->load());
 
             for (int ch = 0; ch < numChannels; ++ch)
@@ -469,7 +538,7 @@ void DecimulGuitarsProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
         // --- Modulation: chorus/flanger estéreo propio o phaser propio ---
         {
             const bool enabled = apvts.getRawParameterValue(ParamIDs::modEnabled)->load() > 0.5f;
-            const float mix = enabled ? apvts.getRawParameterValue(ParamIDs::modAmount)->load() / 100.0f : 0.0f;
+            const float mix = enabled ? decimu::fx::wetTaper(apvts.getRawParameterValue(ParamIDs::modAmount)->load() / 100.0f) : 0.0f;
             const int mode = (int) apvts.getRawParameterValue(ParamIDs::modMode)->load();
             const float rateHz = apvts.getRawParameterValue(ParamIDs::modRate)->load();
 
@@ -507,7 +576,7 @@ void DecimulGuitarsProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
             const float mix = apvts.getRawParameterValue(ParamIDs::echoAmount)->load() / 100.0f;
             const int division = (int) apvts.getRawParameterValue(ParamIDs::echoDivision)->load();
             const float feedback = apvts.getRawParameterValue(ParamIDs::echoFeedback)->load() / 100.0f;
-            echo.set(computeEchoDelayMs(division, getCurrentBpm()), feedback, mix, enabled && mix > 0.0001f);
+            echo.set(computeEchoDelayMs(division, getCurrentBpm()), feedback, decimu::fx::wetTaper(mix), enabled && mix > 0.0001f);
             echo.process(scratchBuffer.getReadPointer(0), scratchBuffer.getReadPointer(1),
                          buffer.getWritePointer(0), buffer.getWritePointer(1), numSamples);
         }
@@ -542,6 +611,63 @@ void DecimulGuitarsProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     outputPeakDb.store(juce::Decibels::gainToDecibels(buffer.getMagnitude(0, numSamples)));
 }
 
+void DecimulGuitarsProcessor::syncCab()
+{
+    const int mode = (int) apvts.getRawParameterValue(ParamIDs::cabMode)->load();
+    const double rate = currentSampleRate;
+    if (mode == cab::di)
+        return;
+    if (mode == cab::custom)
+    {
+        if (!customIrLoaded && customIrFile.existsAsFile())
+            loadCustomIr(customIrFile);
+        if (customIrLoaded)
+            loadedCabModel = cab::custom;
+        return;
+    }
+    if (mode == loadedCabModel && rate == loadedCabRate)
+        return;
+    const auto ir = cab::makeImpulse(mode, rate);
+    juce::AudioBuffer<float> buf(1, (int) ir.size());
+    buf.copyFrom(0, 0, ir.data(), (int) ir.size());
+    cabConv.loadImpulseResponse(std::move(buf), rate, juce::dsp::Convolution::Stereo::no,
+                                juce::dsp::Convolution::Trim::no, juce::dsp::Convolution::Normalise::no);
+    loadedCabModel = mode;
+    loadedCabRate = rate;
+}
+
+bool DecimulGuitarsProcessor::loadCustomIr(const juce::File& file)
+{
+    if (!file.existsAsFile())
+        return false;
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(file));
+    if (reader == nullptr || reader->lengthInSamples < 16)
+        return false;
+    customIrFile = file;
+    // hasta 1 s de IR; mono (si es estéreo se usa el canal izquierdo)
+    cabConv.loadImpulseResponse(file, juce::dsp::Convolution::Stereo::no, juce::dsp::Convolution::Trim::yes,
+                                (size_t) juce::jmin<juce::int64>(reader->lengthInSamples, (juce::int64) reader->sampleRate),
+                                juce::dsp::Convolution::Normalise::yes);
+    customIrLoaded = true;
+    loadedCabModel = cab::custom;
+    return true;
+}
+
+float DecimulGuitarsProcessor::driveShape(int mode, float x) { return shapeSample(mode, x); }
+
+int DecimulGuitarsProcessor::readTunerAudio(float* dest, int maxSamples)
+{
+    int s1 = 0, z1 = 0, s2 = 0, z2 = 0;
+    tunerFifo.prepareToRead(std::min(maxSamples, tunerFifo.getNumReady()), s1, z1, s2, z2);
+    int c = 0;
+    for (int i = 0; i < z1; ++i) dest[c++] = tunerBuffer[(size_t) (s1 + i)];
+    for (int i = 0; i < z2; ++i) dest[c++] = tunerBuffer[(size_t) (s2 + i)];
+    tunerFifo.finishedRead(z1 + z2);
+    return c;
+}
+
 juce::AudioProcessorEditor* DecimulGuitarsProcessor::createEditor()
 {
     return new DecimulGuitarsEditor(*this);
@@ -569,6 +695,7 @@ void DecimulGuitarsProcessor::getStateInformation(juce::MemoryBlock& destData)
         {
             xml->setAttribute("manualBpm", (double) manualBpm.load());
             xml->setAttribute("hostSyncEnabled", hostSyncEnabled.load());
+            xml->setAttribute("customIr", customIrFile.getFullPathName());   // v1.0
             copyXmlToBinary(*xml, destData);
         }
     }
@@ -580,6 +707,11 @@ void DecimulGuitarsProcessor::setStateInformation(const void* data, int sizeInBy
     {
         manualBpm.store((float) xml->getDoubleAttribute("manualBpm", 120.0));
         hostSyncEnabled.store(xml->getBoolAttribute("hostSyncEnabled", true));
+        if (const auto ir = xml->getStringAttribute("customIr"); ir.isNotEmpty())
+        {
+            customIrFile = juce::File(ir);   // v1.0: lo carga el timer (hilo de mensajes)
+            customIrLoaded = false;
+        }
         apvts.replaceState(juce::ValueTree::fromXml(*xml));
     }
 }

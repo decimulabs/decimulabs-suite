@@ -3,6 +3,8 @@
 // GuitarsEngineTest.exe. Al final imprime "TODO OK" si no falló nada.
 
 #include "../Source/PluginProcessor.h"
+#include "../Source/Presets.h"
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -283,6 +285,154 @@ int main(int argc, char** argv)
         float peak = 0.0f;
         for (size_t i = 0; i < l.size(); ++i) peak = std::max({ peak, std::abs(l[i]), std::abs(r[i]) });
         check(peak <= juce::Decibels::decibelsToGain(-6.0f) * 1.0005f && peak > 0.3f, "Guitars: el limiter de salida frena todo en el techo (-6 dB)", juce::String(dbOf(peak), 2) + " dBFS");
+    }
+
+    // ================================================================== v1.0
+    // La convolución del gabinete carga el IR en un hilo aparte: se le da tiempo.
+    auto settle = [&](DecimulGuitarsProcessor& p)
+    {
+        for (int k = 0; k < 6; ++k)
+        {
+            std::vector<float> z((size_t) blockSize * 8, 0.0f), z2 = z;
+            runStereo(p, z, z2);
+            juce::Thread::sleep(80);
+        }
+    };
+    auto toneLevel = [&](DecimulGuitarsProcessor& p, double f)
+    {
+        auto l = sine((int) sr, f, 0.05f), r = l;
+        runStereo(p, l, r);
+        return dbOf(rmsOf(l, 24000) / (0.05 / std::sqrt(2.0)));
+    };
+    {
+        auto p = makeProcessor();
+        setParam(*p, ParamIDs::cabEnabled, 1.0f);
+        setParam(*p, ParamIDs::cabMode, 1.0f);   // Stack 4x12
+        p->syncCabNow();
+        settle(*p);
+        const double hi = toneLevel(*p, 10000.0), mid = toneLevel(*p, 1000.0);
+        check(hi < -20.0 && std::abs(mid) < 3.0, "v1.0 Cab (IR modelado Stack 4x12): 1 kHz pasa y 10 kHz cae fuerte, como un parlante",
+              "1 kHz " + juce::String(mid, 1) + " dB, 10 kHz " + juce::String(hi, 1) + " dB");
+        setParam(*p, ParamIDs::cabMode, 2.0f);   // DI
+        const double di = toneLevel(*p, 10000.0);
+        check(std::abs(di) < 0.5, "v1.0 Cab DI: no colorea", juce::String(di, 2) + " dB");
+    }
+    {
+        // IR propio: un WAV con un promedio de 24 muestras (pasa-bajos fuerte)
+        const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("decimu-test-ir.wav");
+        file.deleteFile();
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os(file.createOutputStream().release());
+            std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(os.get(), sr, 1, 24, {}, 0));
+            if (w != nullptr)
+            {
+                os.release();
+                juce::AudioBuffer<float> ir(1, 256);
+                ir.clear();
+                for (int i = 0; i < 24; ++i) ir.setSample(0, i, 1.0f / 24.0f);
+                w->writeFromAudioSampleBuffer(ir, 0, 256);
+            }
+        }
+        auto p = makeProcessor();
+        const bool loaded = p->loadCustomIr(file);
+        setParam(*p, ParamIDs::cabEnabled, 1.0f);
+        setParam(*p, ParamIDs::cabMode, 5.0f);
+        settle(*p);
+        const double hi = toneLevel(*p, 6000.0);
+        check(loaded && p->getCustomIrName() == "decimu-test-ir" && hi < -15.0, "v1.0 Custom IR: carga un WAV propio y suena con él",
+              juce::String(hi, 1) + " dB a 6 kHz");
+        juce::MemoryBlock state;
+        p->getStateInformation(state);
+        auto p2 = makeProcessor();
+        p2->setStateInformation(state.getData(), (int) state.getSize());
+        p2->syncCabNow();
+        check(p2->getCustomIrName() == "decimu-test-ir", "v1.0 Custom IR: queda guardado con la sesión");
+        file.deleteFile();
+    }
+    {
+        // Comp: trabaja igual con poco o mucho nivel
+        auto grFor = [&](float amp)
+        {
+            auto p = makeProcessor();
+            setParam(*p, ParamIDs::compAmount, 60.0f);
+            std::vector<float> l((size_t) (sr * 4));
+            for (size_t i = 0; i < l.size(); ++i)
+            {
+                const double t = (double) i / sr, ph = std::fmod(t, 0.4);
+                l[i] = (float) (amp * std::exp(-ph * 6.0) * std::sin(2.0 * juce::MathConstants<double>::pi * 196.0 * t));
+            }
+            auto r = l;
+            float mx = 0.0f;
+            juce::MidiBuffer midi;
+            for (size_t st = 0; st < l.size(); st += blockSize)
+            {
+                const int n = (int) std::min<size_t>(blockSize, l.size() - st);
+                juce::AudioBuffer<float> b(2, n);
+                b.copyFrom(0, 0, l.data() + st, n);
+                b.copyFrom(1, 0, r.data() + st, n);
+                p->processBlock(b, midi);
+                if (st > (size_t) (2.0 * sr)) mx = std::max(mx, p->compReductionDb.load());
+            }
+            return mx;
+        };
+        const float q = grFor(0.03f), h = grFor(0.5f);
+        check(q > 2.0f && std::abs(q - h) < 1.5f, "v1.0 Comp: comprime igual una guitarra a -30 dBFS que a -6 dBFS", juce::String(q, 1) + " / " + juce::String(h, 1) + " dB");
+    }
+    {
+        // TIGHT corta graves antes del drive
+        auto p = makeProcessor();
+        setParam(*p, ParamIDs::driveTight, 100.0f);
+        const double lo = toneLevel(*p, 82.0), mid = toneLevel(*p, 1500.0);
+        check(lo < -12.0 && std::abs(mid) < 1.0, "v1.0 TIGHT al 100 %: el Mi grave (82 Hz) baja fuerte y 1.5 kHz no", juce::String(lo, 1) + " / " + juce::String(mid, 1) + " dB");
+    }
+    {
+        // Drive Tube asimétrico: aparece el 2º armónico y no queda continua
+        auto p = makeProcessor();
+        setParam(*p, ParamIDs::driveAmount, 50.0f);
+        auto l = sine((int) sr, 200.0, 0.178f), r = l;
+        runStereo(*p, l, r);
+        double re = 0, im = 0, re1 = 0, im1 = 0, dc = 0;
+        for (int i = 12000; i < 36000; ++i)
+        {
+            const double w = 2.0 * juce::MathConstants<double>::pi * i / sr;
+            re += l[(size_t) i] * std::cos(400.0 * w); im += l[(size_t) i] * std::sin(400.0 * w);
+            re1 += l[(size_t) i] * std::cos(200.0 * w); im1 += l[(size_t) i] * std::sin(200.0 * w);
+            dc += l[(size_t) i];
+        }
+        const double h2 = dbOf(std::sqrt(re * re + im * im) / std::sqrt(re1 * re1 + im1 * im1));
+        check(h2 > -40.0 && std::abs(dc / 24000.0) < 1e-3, "v1.0 Drive Tube asimétrico: 2º armónico presente y sin continua",
+              "2º " + juce::String(h2, 1) + " dB, continua " + juce::String(dc / 24000.0, 5));
+    }
+    {
+        // Curva de efectos: Space al 30 % ~21 dB debajo del 100 %
+        auto wetFor = [&](float amt)
+        {
+            auto p = makeProcessor();
+            setParam(*p, ParamIDs::spaceAmount, amt);
+            auto l = whiteNoise((int) (sr * 2), 0.2f, 3), r = whiteNoise((int) (sr * 2), 0.2f, 4);
+            auto dry = makeProcessor();
+            auto dl = l, dr = r;
+            runStereo(*dry, dl, dr);
+            runStereo(*p, l, r);
+            double s = 0.0;
+            for (size_t i = (size_t) sr; i < l.size(); ++i) { const double d = l[i] - dl[i]; s += d * d; }
+            return 10.0 * std::log10(s + 1e-20);
+        };
+        const double d = wetFor(30.0f) - wetFor(100.0f);
+        check(std::abs(d + 20.9) < 1.0, "v1.0 Space al 30 % suena 21 dB más bajo que al 100 % (antes 10 dB)", juce::String(d, 1) + " dB");
+    }
+    {
+        // Afinador: la entrada llega a la UI; presets
+        auto p = makeProcessor();
+        auto l = sine(8192, 110.0, 0.2f), r = l;
+        runStereo(*p, l, r);
+        std::vector<float> buf(16384);
+        check(p->readTunerAudio(buf.data(), 16384) == 8192, "v1.0 Afinador: el audio de la entrada llega a la UI");
+        DecimuPresetBar bar(p->apvts, guitarsPresets());
+        bar.apply(2);   // Lead
+        check(std::abs(p->apvts.getRawParameterValue(ParamIDs::driveAmount)->load() - 70.0f) < 0.6f && (int) p->apvts.getRawParameterValue(ParamIDs::cabMode)->load() == 1,
+              "v1.0 Presets: \"Lead\" carga drive 70 % y Stack 4x12");
     }
 
     std::cout << (failures == 0 ? "\nTODO OK" : "\nHAY FALLAS: ") << (failures == 0 ? "" : std::to_string(failures).c_str()) << std::endl;

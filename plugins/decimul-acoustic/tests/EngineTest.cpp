@@ -3,6 +3,7 @@
 // Todas las verificaciones imprimen [ OK ] / [FAIL]; al final "TODO OK" si no falló ninguna.
 
 #include "../Source/PluginProcessor.h"
+#include "../Source/Presets.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <chrono>
 #include <cmath>
@@ -751,8 +752,95 @@ int main(int argc, char** argv)
         runStereo(*p, l, r);
         const double gainR = dbOf(rmsOf(r, 24000)) - dbOf(rmsOf(r0, 24000));
         const double gr = p->gainReductionDb.load();
-        check(gr > 3.0 && std::abs((gainR - 6.0) + gr) < 0.6, "Acoustic: el compresor reduce los dos canales por igual y el medidor marca la reducción real",
-              "reducción " + juce::String(gr, 2) + " dB, canal R " + juce::String(gainR, 2) + " dB (con +6 de makeup)");
+        // v1.0: Squash al 100 % = umbral 10 dB debajo del promedio, makeup automático (10+3)·(1-1/8)·0.75 = 8.5 dB
+        const double makeup = 13.0 * (1.0 - 1.0 / 8.0) * 0.75;
+        check(gr > 3.0 && gainR < 0.0 && std::abs(gainR + gr - makeup) < 2.0, "Acoustic: el compresor reduce los dos canales por igual (el canal suave baja aunque no pase el umbral)",
+              "reducción " + juce::String(gr, 2) + " dB, canal R " + juce::String(gainR, 2) + " dB (makeup " + juce::String(makeup, 1) + " dB)");
+    }
+    {
+        // v1.0: el compresor comprime igual una voz grabada baja o alta (antes, a -30 dBFS no hacía nada)
+        auto grFor = [&](float amp)
+        {
+            auto p = makeProcessor();
+            setParam(*p, ParamIDs::compAmount, 60.0f);
+            std::vector<float> l((size_t) (sr * 4));
+            for (size_t i = 0; i < l.size(); ++i)
+            {
+                const double t = (double) i / sr;
+                const double env = std::fmod(t, 0.3) < 0.2 ? ((int) (t / 0.3) % 2 == 0 ? 1.0 : 0.4) : 0.0;
+                l[i] = (float) (amp * env * std::sin(2.0 * juce::MathConstants<double>::pi * 220.0 * t));
+            }
+            auto r = l;
+            float mx = 0.0f;
+            juce::MidiBuffer midi;
+            for (size_t st = 0; st < l.size(); st += 512)
+            {
+                const int n = (int) std::min<size_t>(512, l.size() - st);
+                juce::AudioBuffer<float> b(2, n);
+                b.copyFrom(0, 0, l.data() + st, n);
+                b.copyFrom(1, 0, r.data() + st, n);
+                p->processBlock(b, midi);
+                if (st > (size_t) (2.0 * sr)) mx = std::max(mx, p->gainReductionDb.load());
+            }
+            return mx;
+        };
+        const float quiet = grFor(0.03f), hot = grFor(0.5f);
+        check(quiet > 2.0f && std::abs(quiet - hot) < 1.5f, "Acoustic v1.0: el compresor trabaja igual con una voz grabada a -30 dBFS que a -6 dBFS",
+              juce::String(quiet, 1) + " dB y " + juce::String(hot, 1) + " dB de reducción");
+    }
+    {
+        // v1.0: banda MID (campana) y de-esser
+        auto p = makeProcessor();
+        setParam(*p, ParamIDs::midGain, 6.0f);
+        setParam(*p, ParamIDs::midFreq, 2000.0f);
+        auto l = sine((int) sr, 2000.0, 0.05f), r = l;
+        const auto l0 = l;
+        runStereo(*p, l, r);
+        const double g = dbOf(rmsOf(l, 24000)) - dbOf(rmsOf(l0, 24000));
+        check(std::abs(g - 6.0) < 0.3, "Acoustic v1.0: MID +6 dB en 2 kHz", juce::String(g, 2) + " dB");
+
+        auto q = makeProcessor();
+        setParam(*q, ParamIDs::deEss, 60.0f);
+        auto n = whiteNoise((int) sr, 0.2f, 5), n2 = n;
+        // ruido blanco = casi todo agudos: el de-esser lo tiene que bajar y marcarlo
+        runStereo(*q, n, n2);
+        check(q->deEssReductionDb.load() > 3.0f, "Acoustic v1.0: el de-esser actúa sobre una señal sibilante y lo marca", juce::String(q->deEssReductionDb.load(), 1) + " dB");
+    }
+    {
+        // v1.0: curva de los efectos (Space A al 30 % suena ~-21 dB respecto del 100 %)
+        auto levelFor = [&](float mix)
+        {
+            auto p = makeProcessor();
+            setParam(*p, ParamIDs::spaceAMix, mix);
+            setParam(*p, ParamIDs::spaceAType, 1.0f);
+            auto l = whiteNoise((int) (sr * 2), 0.2f, 7), r = whiteNoise((int) (sr * 2), 0.2f, 8);
+            auto l0 = l;
+            runStereo(*p, l, r);
+            double s = 0.0;
+            const size_t lat = (size_t) p->getLatencySamples();
+            for (size_t i = (size_t) sr; i < l.size(); ++i) { const double d = l[i] - l0[i - lat]; s += d * d; }
+            return 10.0 * std::log10(s + 1e-20);
+        };
+        const double d30 = levelFor(30.0f) - levelFor(100.0f);
+        check(std::abs(d30 + 20.9) < 1.0, "Acoustic v1.0: Space A al 30 % suena 21 dB más bajo que al 100 % (antes 10 dB: entraba de golpe)", juce::String(d30, 1) + " dB");
+    }
+    {
+        // v1.0: presets de fábrica
+        auto p = makeProcessor();
+        DecimuPresetBar bar(p->apvts, acousticPresets());
+        bar.apply(0);
+        check(std::abs(p->apvts.getRawParameterValue(ParamIDs::compAmount)->load() - 55.0f) < 0.6f
+                  && (int) p->apvts.getRawParameterValue(ParamIDs::spaceAType)->load() == 1
+                  && std::abs(p->apvts.getRawParameterValue(ParamIDs::inputTrim)->load()) < 0.01f,
+              "Acoustic v1.0: el preset \"Voz pop\" carga sus valores y deja el resto en fábrica");
+        setParam(*p, ParamIDs::highGain, 9.0f);
+        bar.switchTo(1);
+        setParam(*p, ParamIDs::highGain, -5.0f);
+        bar.switchTo(0);
+        const float a = p->apvts.getRawParameterValue(ParamIDs::highGain)->load();
+        bar.switchTo(1);
+        const float b = p->apvts.getRawParameterValue(ParamIDs::highGain)->load();
+        check(std::abs(a - 9.0f) < 0.1f && std::abs(b + 5.0f) < 0.1f, "Acoustic v1.0: A/B guarda y recupera dos ajustes", juce::String(a, 1) + " / " + juce::String(b, 1));
     }
     {
         // Reverbs + echo con todo prendido: estable y con CPU de sobra.

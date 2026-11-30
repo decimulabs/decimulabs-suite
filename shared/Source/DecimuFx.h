@@ -843,4 +843,188 @@ private:
     std::vector<float> req, box;
 };
 
+//==============================================================================
+/** Curva de las perillas de efectos (reverb, eco, modulación): cuadrática. Antes era lineal y
+    el efecto "entraba de golpe" (al 10 % ya se oía fuerte): ahora 10 % = -40 dB, 30 % = -21 dB,
+    50 % = -12 dB, 100 % = 0 dB. */
+inline float wetTaper(float amount01)
+{
+    const float a = std::clamp(amount01, 0.0f, 1.0f);
+    return a * a;
+}
+
+//==============================================================================
+/** Compresor de una perilla que NO depende del nivel de grabación (v1.0 de Acoustic y Guitars).
+    El de antes tenía el umbral fijo contado desde 0 dBFS: con una voz grabada a -20 dBFS casi no
+    comprimía y "no se notaba qué hacía". Este mide el nivel promedio del material (≈1.5 s, solo
+    mientras suena) y pone el umbral RELATIVO a ese promedio: AMOUNT 0 no comprime, 50 % deja el
+    umbral 3 dB debajo del promedio, 100 % 10 dB debajo. El makeup es automático (fijo para cada
+    AMOUNT y modo, no "persigue" el nivel), así el volumen queda parecido y se oye el cambio de
+    carácter: más parejo, más presente. Detector RMS corto o de pico según el modo. Ligado L/R. */
+class AutoCompressor
+{
+public:
+    struct Mode { float ratio, attackMs, releaseMs, kneeDb, detectorMs; };
+
+    void prepare(double sampleRate)
+    {
+        sr = sampleRate;
+        refCoef = (float) (1.0 - std::exp(-1.0 / (1.5 * sampleRate)));
+        reset();
+        setMode({ 2.0f, 30.0f, 250.0f, 8.0f, 20.0f });
+    }
+
+    void reset() { grDb = 0.0f; meter = 0.0f; detMs = 0.0f; refMs = 0.0f; primed = false; }
+
+    void setMode(const Mode& m)
+    {
+        mode = m;
+        ratioInv = 1.0f / std::max(m.ratio, 1.0f);
+        atk = (float) std::exp(-1.0 / (std::max(m.attackMs, 0.05f) * 0.001 * sr));
+        rel = (float) std::exp(-1.0 / (std::max(m.releaseMs, 1.0f) * 0.001 * sr));
+        detCoef = (float) (1.0 - std::exp(-1.0 / (std::max(m.detectorMs, 0.05f) * 0.001 * sr)));
+    }
+
+    void setAmount(float amount01) { amount = std::clamp(amount01, 0.0f, 1.0f); }
+
+    /** dB debajo del nivel promedio donde queda el umbral (positivo = debajo). */
+    float thresholdBelowAverageDb() const { return -3.0f + 13.0f * amount; }
+
+    void process(float* l, float* r, int n)
+    {
+        float worst = 0.0f;
+        const float below = thresholdBelowAverageDb();
+        const float makeup = amount > 0.001f ? std::max(0.0f, below + 3.0f) * (1.0f - ratioInv) * 0.75f : 0.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            float p = l[i] * l[i];
+            if (r != nullptr)
+                p = std::max(p, r[i] * r[i]);
+            detMs += detCoef * (p - detMs);
+            // nivel de referencia: solo se mueve mientras hay señal (las pausas no lo tiran abajo)
+            if (detMs > 3.2e-6f)   // -55 dBFS
+            {
+                if (!primed) { refMs = detMs; primed = true; }
+                refMs += refCoef * (detMs - refMs);
+            }
+
+            float target = 0.0f;
+            if (amount > 0.001f && primed)
+            {
+                const float xdb = 10.0f * std::log10(detMs + 1.0e-12f);
+                const float thr = 10.0f * std::log10(refMs + 1.0e-12f) - below;
+                const float over = xdb - thr, knee = mode.kneeDb;
+                if (knee < 1.0e-3f) target = over > 0.0f ? over * (ratioInv - 1.0f) : 0.0f;
+                else if (2.0f * over > knee) target = over * (ratioInv - 1.0f);
+                else if (2.0f * over >= -knee) { const float t = over + knee * 0.5f; target = (ratioInv - 1.0f) * t * t / (2.0f * knee); }
+            }
+            const float c = target < grDb ? atk : rel;
+            grDb = c * grDb + (1.0f - c) * target;
+            worst = std::min(worst, grDb);
+            const float g = std::exp((grDb + makeup) * 0.115129255f);
+            l[i] *= g;
+            if (r != nullptr)
+                r[i] *= g;
+        }
+        meter = -worst;
+    }
+
+    /** Reducción máxima del último bloque, en dB positivos (sin el makeup). */
+    float getGainReductionDb() const { return meter; }
+
+private:
+    double sr = 48000.0;
+    Mode mode {};
+    float amount = 0.0f, ratioInv = 0.5f, atk = 0.0f, rel = 0.0f, detCoef = 0.0f, refCoef = 0.0f;
+    float grDb = 0.0f, meter = 0.0f, detMs = 0.0f, refMs = 0.0f;
+    bool primed = false;
+};
+
+//==============================================================================
+/** De-esser de una perilla (Acoustic v1.0). Compara la energía de arriba de 4.5 kHz con la de
+    toda la señal (así no depende del nivel de grabación): cuando la "s" hace que los agudos
+    dominen, baja solo los agudos. La señal se parte en pasa-bajos + (resto), que suman exacto:
+    con reducción 0 sale idéntica. AMOUNT 0 = apagado. Ligado L/R, cero latencia. */
+class DeEsser
+{
+public:
+    void prepare(double sampleRate)
+    {
+        sr = sampleRate;
+        const double f = 4500.0, q = 0.70710678;
+        const double w = 2.0 * kPi * f / sampleRate, c = std::cos(w), s = std::sin(w), alpha = s / (2.0 * q), a0 = 1.0 + alpha;
+        lb0 = (1.0 - c) * 0.5 / a0; lb1 = (1.0 - c) / a0; lb2 = lb0; la1 = -2.0 * c / a0; la2 = (1.0 - alpha) / a0;
+        hb0 = (1.0 + c) * 0.5 / a0; hb1 = -(1.0 + c) / a0; hb2 = hb0;
+        envCoefA = (float) (1.0 - std::exp(-1.0 / (0.001 * sampleRate)));
+        envCoefR = (float) (1.0 - std::exp(-1.0 / (0.030 * sampleRate)));
+        grAtk = (float) std::exp(-1.0 / (0.001 * sampleRate));
+        grRel = (float) std::exp(-1.0 / (0.060 * sampleRate));
+        reset();
+    }
+
+    void reset()
+    {
+        for (auto& s : st) s = {};
+        det = {};
+        hiEnv = fullEnv = 0.0f;
+        grDb = meter = 0.0f;
+    }
+
+    void setAmount(float amount01) { amount = std::clamp(amount01, 0.0f, 1.0f); }
+
+    void process(float* l, float* r, int n)
+    {
+        float worst = 0.0f;
+        // umbral: cuánto pueden dominar los agudos antes de actuar (más AMOUNT = actúa antes)
+        const float thr = -2.0f - 14.0f * amount;
+        const float maxGr = 4.0f + 10.0f * amount;
+        for (int i = 0; i < n; ++i)
+        {
+            const float mono = r != nullptr ? 0.5f * (l[i] + r[i]) : l[i];
+            const float hp = (float) biquad(det, mono, hb0, hb1, hb2);
+            const float hpP = hp * hp, fullP = mono * mono;
+            hiEnv += (hpP > hiEnv ? envCoefA : envCoefR) * (hpP - hiEnv);
+            fullEnv += (fullP > fullEnv ? envCoefA : envCoefR) * (fullP - fullEnv);
+
+            float target = 0.0f;
+            if (amount > 0.001f && fullEnv > 1.0e-7f)
+            {
+                const float ratioDb = 10.0f * std::log10((hiEnv + 1.0e-12f) / (fullEnv + 1.0e-12f));
+                target = -std::min(maxGr, std::max(0.0f, (ratioDb - thr) * 1.5f));
+            }
+            const float c = target < grDb ? grAtk : grRel;
+            grDb = c * grDb + (1.0f - c) * target;
+            worst = std::min(worst, grDb);
+            const float g = std::exp(grDb * 0.115129255f);
+
+            for (int ch = 0; ch < (r != nullptr ? 2 : 1); ++ch)
+            {
+                float& x = ch == 0 ? l[i] : r[i];
+                const float low = (float) biquad(st[(size_t) ch], x, lb0, lb1, lb2);
+                x = low + (x - low) * g;   // con g = 1 sale exacto
+            }
+        }
+        meter = -worst;
+    }
+
+    float getGainReductionDb() const { return meter; }
+
+private:
+    struct State { double z1 = 0.0, z2 = 0.0; };
+    double biquad(State& s, double x, double b0, double b1, double b2) const
+    {
+        const double y = b0 * x + s.z1;
+        s.z1 = b1 * x - la1 * y + s.z2;
+        s.z2 = b2 * x - la2 * y;
+        return y;
+    }
+
+    double sr = 48000.0;
+    double lb0 = 1, lb1 = 0, lb2 = 0, la1 = 0, la2 = 0, hb0 = 1, hb1 = 0, hb2 = 0;
+    std::array<State, 2> st {};
+    State det {};
+    float amount = 0.0f, envCoefA = 0.1f, envCoefR = 0.01f, grAtk = 0.9f, grRel = 0.99f;
+    float hiEnv = 0.0f, fullEnv = 0.0f, grDb = 0.0f, meter = 0.0f;
+};
+
 } // namespace decimu::fx

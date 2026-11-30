@@ -56,6 +56,21 @@ juce::AudioProcessorValueTreeState::ParameterLayout DecimulAcousticProcessor::cr
     params.push_back(std::make_unique<AudioParameterBool>(
         pid(ParamIDs::highEnabled), "High Enabled", true));
 
+    // --- Mid (v1.0): campana ajustable de 150 Hz a 8 kHz ---
+    params.push_back(std::make_unique<AudioParameterFloat>(
+        pid(ParamIDs::midGain), "Mid", dbRange(-12.0f, 12.0f), 0.0f, dbAttr));
+    params.push_back(std::make_unique<AudioParameterFloat>(
+        pid(ParamIDs::midFreq), "Mid Freq", NormalisableRange<float>(150.0f, 8000.0f, 1.0f, 0.3f), 1000.0f,
+        AudioParameterFloatAttributes().withLabel("Hz")));
+    params.push_back(std::make_unique<AudioParameterBool>(
+        pid(ParamIDs::midEnabled), "Mid Enabled", true));
+
+    // --- De-ess (v1.0) ---
+    params.push_back(std::make_unique<AudioParameterFloat>(
+        pid(ParamIDs::deEss), "De-Ess", pctRange, 0.0f, pctAttr));
+    params.push_back(std::make_unique<AudioParameterBool>(
+        pid(ParamIDs::deEssEnabled), "De-Ess Enabled", true));
+
     // --- Dynamics ---
     params.push_back(std::make_unique<AudioParameterFloat>(
         pid(ParamIDs::compAmount), "Dynamics", pctRange, 0.0f, pctAttr));
@@ -134,6 +149,8 @@ void DecimulAcousticProcessor::prepareToPlay(double sampleRate, int samplesPerBl
 
     lowBand.prepare(sampleRate, decimu::fx::EqBand::Type::lowShelf);
     highBand.prepare(sampleRate, decimu::fx::EqBand::Type::highShelf);
+    midBand.prepare(sampleRate, decimu::fx::EqBand::Type::peak, 1.0f);
+    deEsser.prepare(sampleRate);
 
     compressor.prepare(sampleRate);
 
@@ -263,6 +280,21 @@ void DecimulAcousticProcessor::processBlock(juce::AudioBuffer<float>& buffer, ju
         highBand.set(highFreq, highGainDb);
         highBand.process(chL, chR, numSamples);
     }
+    if (apvts.getRawParameterValue(ParamIDs::midEnabled)->load() > 0.5f)
+    {
+        midBand.set(apvts.getRawParameterValue(ParamIDs::midFreq)->load(), apvts.getRawParameterValue(ParamIDs::midGain)->load());
+        midBand.process(chL, chR, numSamples);
+    }
+
+    // --- De-ess (v1.0): antes del compresor, así la "s" no lo dispara ---
+    if (apvts.getRawParameterValue(ParamIDs::deEssEnabled)->load() > 0.5f)
+    {
+        deEsser.setAmount(apvts.getRawParameterValue(ParamIDs::deEss)->load() / 100.0f);
+        deEsser.process(chL, chR, numSamples);
+        deEssReductionDb.store(deEsser.getGainReductionDb());
+    }
+    else
+        deEssReductionDb.store(0.0f);
 
     // --- Dynamics: compresor ligado (mismo recorte en L y R) mapeado desde compAmount + compMode ---
     if (apvts.getRawParameterValue(ParamIDs::compEnabled)->load() > 0.5f)
@@ -270,16 +302,15 @@ void DecimulAcousticProcessor::processBlock(juce::AudioBuffer<float>& buffer, ju
         const float amount = apvts.getRawParameterValue(ParamIDs::compAmount)->load();
         const int mode = (int) apvts.getRawParameterValue(ParamIDs::compMode)->load();
 
-        // Presets de carácter (Glue/Snap/Squash) inspirados en el comportamiento de
-        // Push/Spank/Wall del original, no en su circuito real.
-        float ratio = 2.0f, attackMs = 30.0f, releaseMs = 250.0f, kneeDb = 10.0f;
-        if (mode == 1) { ratio = 4.0f; attackMs = 5.0f;  releaseMs = 80.0f;  kneeDb = 3.0f; } // Snap
-        if (mode == 2) { ratio = 8.0f; attackMs = 1.0f;  releaseMs = 400.0f; kneeDb = 6.0f; } // Squash
-
-        const float thresholdDb = -(amount / 100.0f) * 24.0f;
-        const float makeupDb = (amount / 100.0f) * 6.0f;
-
-        compressor.set(thresholdDb, ratio, kneeDb, attackMs, releaseMs, makeupDb);
+        // v1.0: Glue / Snap / Squash con el umbral RELATIVO al nivel promedio del material
+        // (AMOUNT 0 no comprime, 50 % deja el umbral 3.5 dB debajo del promedio, 100 % 10 dB) y
+        // makeup automático. Funciona igual con una voz grabada baja o alta.
+        static const decimu::fx::AutoCompressor::Mode modes[3] = {
+            { 2.0f, 20.0f, 120.0f, 8.0f, 15.0f },   // Glue: suave, empareja
+            { 4.0f, 5.0f, 80.0f, 3.0f, 5.0f },      // Snap: rápido, presencia
+            { 8.0f, 1.0f, 200.0f, 4.0f, 2.0f } };   // Squash: muy aplastado
+        compressor.setMode(modes[juce::jlimit(0, 2, mode)]);
+        compressor.setAmount(amount / 100.0f);
         compressor.process(chL, chR, numSamples);
         gainReductionDb.store(compressor.getGainReductionDb());
     }
@@ -306,7 +337,8 @@ void DecimulAcousticProcessor::processBlock(juce::AudioBuffer<float>& buffer, ju
                         bool enabled, float mix, const SpacePreset& p, float preDelayMs)
     {
         reverb.setPreset(p.size, p.rt60, p.hf, p.er, p.mod, 1.0f);
-        reverb.setActive(enabled && mix > 0.0001f, mix);
+        // v1.0: curva cuadrática (antes lineal: la reverb "entraba de golpe")
+        reverb.setActive(enabled && mix > 0.0001f, decimu::fx::wetTaper(mix));
         preDelay.setMs(preDelayMs);
         for (int ch = 0; ch < numChannels; ++ch)
             reverbScratch.copyFrom(ch, 0, scratchBuffer, ch, 0, numSamples);
@@ -347,7 +379,7 @@ void DecimulAcousticProcessor::processBlock(juce::AudioBuffer<float>& buffer, ju
             const float mix = apvts.getRawParameterValue(ParamIDs::echoMix)->load() / 100.0f;
             const int division = (int) apvts.getRawParameterValue(ParamIDs::echoDivision)->load();
             const float feedback = apvts.getRawParameterValue(ParamIDs::echoFeedback)->load() / 100.0f;
-            echo.set(computeEchoDelayMs(division, getCurrentBpm()), feedback, mix, enabled && mix > 0.0001f);
+            echo.set(computeEchoDelayMs(division, getCurrentBpm()), feedback, decimu::fx::wetTaper(mix), enabled && mix > 0.0001f);
             echo.process(scratchBuffer.getReadPointer(0), scratchBuffer.getReadPointer(1),
                          buffer.getWritePointer(0), buffer.getWritePointer(1), numSamples);
         }

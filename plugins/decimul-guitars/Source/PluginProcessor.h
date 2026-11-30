@@ -2,7 +2,9 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 #include "DecimuFx.h"
+#include "CabModels.h"
 
 // IDs de parámetros, compartidos entre PluginProcessor.cpp y PluginEditor.cpp.
 namespace ParamIDs
@@ -10,6 +12,11 @@ namespace ParamIDs
     static const juce::String inputTrim     = "inputTrim";
     static const juce::String gateAmount    = "gateAmount";
     static const juce::String gateMode      = "gateMode";
+    // v1.0: compresor (antes del drive) y TIGHT (corta graves antes de saturar)
+    static const juce::String compAmount    = "compAmount";
+    static const juce::String compMode      = "compMode";
+    static const juce::String compEnabled   = "compEnabled";
+    static const juce::String driveTight    = "driveTight";
     static const juce::String driveAmount   = "driveAmount";
     static const juce::String driveMode     = "driveMode";
     static const juce::String driveEnabled  = "driveEnabled";
@@ -54,7 +61,8 @@ namespace ParamIDs
     booleano `...Enabled` propio (LED clickeable en la UI) para apagar el módulo
     entero sin tener que bajarle el fader a cero.
 */
-class DecimulGuitarsProcessor : public juce::AudioProcessor
+class DecimulGuitarsProcessor : public juce::AudioProcessor,
+                                private juce::Timer
 {
 public:
     DecimulGuitarsProcessor();
@@ -110,6 +118,19 @@ public:
     std::atomic<float> inputPeakDb { -100.0f };
     std::atomic<float> outputPeakDb { -100.0f };
     std::atomic<float> gainReductionDb { 0.0f };
+    std::atomic<float> compReductionDb { 0.0f };   // v1.0
+
+    /** v1.0: carga un IR propio (WAV/AIFF) para el gabinete "Custom IR". Hilo de mensajes. */
+    bool loadCustomIr(const juce::File& file);
+    juce::String getCustomIrName() const { return customIrFile.getFileNameWithoutExtension(); }
+    /** Para los tests: carga ya el gabinete pedido (normalmente lo hace un timer). */
+    void syncCabNow() { syncCab(); }
+
+    /** v1.0: audio de la entrada (mono) para el afinador de la UI. */
+    int readTunerAudio(float* dest, int maxSamples);
+
+    /** 1.0: la curva del Drive (para la pantalla de la UI). */
+    static float driveShape(int mode, float x);
 
 private:
     double currentSampleRate = 44100.0;
@@ -155,9 +176,26 @@ private:
     // suavizadas)
     decimu::fx::EqBand toneLowShelf, toneHighShelf, toneMidPeak;
 
-    // --- Cab: EQ fija en cadena, doble pasada por filtro (pendiente más pronunciada,
-    // más parecido a la caída real de un speaker) — no es un cab-sim con IR ---
-    decimu::fx::EqBand cabLowCut[2], cabHighCut[2], cabPresence;
+    // --- Cab (v1.0): convolución con un IR. Los de fábrica son modelados (CabModels.h); "Custom IR"
+    // carga el WAV que elija el usuario. Los IR se cargan desde el hilo de mensajes (timer). ---
+    juce::dsp::Convolution cabConv;
+    int loadedCabModel = -1;
+    double loadedCabRate = 0.0;
+    juce::File customIrFile;
+    std::atomic<bool> customIrLoaded { false };
+    void syncCab();
+    void timerCallback() override { syncCab(); }
+
+    // --- Comp (v1.0): compresor de una perilla que no depende del nivel (shared/DecimuFx.h) ---
+    decimu::fx::AutoCompressor compressor;
+
+    // --- TIGHT (v1.0): pasa-altos antes del drive; DC blocker después (las curvas asimétricas generan continua) ---
+    decimu::fx::EqBand tightHp;
+    float dcX[2] {}, dcY[2] {};
+
+    // --- Afinador (v1.0): la UI lee la entrada por acá ---
+    juce::AbstractFifo tunerFifo { 16384 };
+    std::vector<float> tunerBuffer = std::vector<float>(16384, 0.0f);
 
     // --- Modulation: chorus/flanger estéreo propio (el derecho va desfasado) y phaser de
     // 6 etapas propio ---

@@ -15,6 +15,12 @@ namespace ParamIDs
     static const juce::String highGain           = "highGain";
     static const juce::String highMode           = "highMode";
     static const juce::String highEnabled        = "highEnabled";
+    // v1.0: banda de medios ajustable y de-esser
+    static const juce::String midGain            = "midGain";
+    static const juce::String midFreq            = "midFreq";
+    static const juce::String midEnabled         = "midEnabled";
+    static const juce::String deEss              = "deEss";
+    static const juce::String deEssEnabled       = "deEssEnabled";
     static const juce::String compAmount         = "compAmount";
     static const juce::String compMode           = "compMode";
     static const juce::String compEnabled        = "compEnabled";
@@ -126,6 +132,7 @@ public:
     std::atomic<float> inputPeakDb { -100.0f };
     std::atomic<float> outputPeakDb { -100.0f };
     std::atomic<float> gainReductionDb { 0.0f };
+    std::atomic<float> deEssReductionDb { 0.0f };   // v1.0
     std::atomic<float> stereoCorrelation { 1.0f };
 
 private:
@@ -139,10 +146,15 @@ private:
     // frecuencias elegidas por modo). DSP propio (shared/Source/DecimuFx.h): mismas
     // fórmulas que juce::dsp::IIR pero con frecuencia/ganancia suavizadas, sin escalones
     // al mover la perilla y sin crear objetos en el hilo de audio. ---
-    decimu::fx::EqBand lowBand, highBand;
+    decimu::fx::EqBand lowBand, highBand, midBand;   // midBand: v1.0
 
-    // --- Dynamics: compresor propio con detector ligado entre canales (v0.5) ---
-    decimu::fx::LinkedCompressor compressor;
+    // --- De-esser (v1.0): baja los agudos solo cuando la "s" los hace dominar ---
+    decimu::fx::DeEsser deEsser;
+
+    // --- Dynamics: v1.0, compresor que no depende del nivel de grabación (umbral relativo al
+    // nivel promedio del material y makeup automático). El de la v0.5 tenía el umbral fijo desde
+    // 0 dBFS y con voces grabadas a nivel normal casi no comprimía ("no me doy cuenta qué hace"). ---
+    decimu::fx::AutoCompressor compressor;
 
     // --- Space A / Space B: dos reverbs FDN en paralelo (variantes distintas), cada uno
     // con su pre-delay suavizado ---

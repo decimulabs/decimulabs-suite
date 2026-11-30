@@ -8,6 +8,30 @@ de los que tenía Acoustic (pensados para voz/instrumento acústico). Tema de ac
 **ámbar/dorado** (`DecimuAccentTheme::amberGold()`) en vez del cian/azul de Acoustic —
 misma familia visual, plugin distinto.
 
+## v1.0 — gabinetes con IR, drive nuevo, compresor, afinador y presets (2026-11-30)
+
+- **Cab con respuestas al impulso** (`juce::dsp::Convolution`, latencia cero): seis opciones, respetando los
+  índices de la v0.6: Combo 1x12, Stack 4x12, DI, Open 2x12, Bright 1x10 y **Custom IR** (botón LOAD IR: un
+  WAV/AIFF propio de hasta 1 s, se guarda la ruta con la sesión). Los cuatro de fábrica son **modelados**
+  (`Source/CabModels.h`: cadena de filtros que imita un parlante microfoneado de cerca — resonancia del cono,
+  pozo de medios-graves, picos de presencia, caída de 24-36 dB/oct arriba de 5-7 kHz y, en los de caja abierta,
+  el rebote de atrás), renderizados a un IR de 60 ms normalizado a 0 dB en 1 kHz. No son IR grabados: para eso
+  está Custom IR (y la idea de grabar los amplis del estudio).
+- **Drive**: Tube ahora es asimétrico (suma armónicos pares, más "valvular"), Fuzz nuevo (recorte firme y
+  distinto arriba y abajo), Boost igual; DC blocker después (las curvas asimétricas generan continua). La
+  compensación de nivel se recalcula sola para las curvas nuevas. **TIGHT**: pasa-altos antes del drive
+  (20 → 400 Hz) para que la distorsión fuerte no embarre.
+- **Comp** nuevo (antes no había): una perilla, mismo motor que Acoustic v1.0 (umbral relativo al nivel promedio
+  y makeup automático; funciona igual con cualquier nivel de entrada). Smooth 2.5:1, Sustain 4:1 (release
+  400 ms, el pedal compresor clásico), Squash 10:1 (aplasta el ataque). Va después del Gate y antes del Drive.
+  Con medidor de reducción.
+- **Afinador** en el encabezado (`Source/Tuner.h`, YIN a ~24 kHz, en el hilo de la UI): nota y cents, verde
+  cuando está afinado. Medido: las seis cuerdas con armónicos fuertes con menos de 0.5 cents de error.
+- **Curva de los efectos** cuadrática en Mod, Space y Echo (igual que Acoustic v1.0).
+- **Presets de fábrica + A/B**: Limpia, Crunch, Lead, Rítmica pesada, Fuzz, Ambient, Surf.
+- Cadena: Input → Gate → **Comp** → **Tight** → Drive (4x) → Tone → **Cab (IR)** → (Space, Mod, Echo) → Blend →
+  Output → Limiter. Ventana 1400×600 (8 módulos).
+
 ## v0.4 — segunda ronda de testing real (2026-10-01)
 
 Mismo tester, segunda pasada sobre la v0.2. Confirmó que el Gate ya no hace pop.

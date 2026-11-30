@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
+#include "Presets.h"
 
 void DecimulGuitarsEditor::setupFader(juce::Slider& slider, juce::Label& label, const juce::String& text)
 {
@@ -45,6 +46,8 @@ DecimulGuitarsEditor::DecimulGuitarsEditor(DecimulGuitarsProcessor& p)
     setupFader(inputSlider, inputLabel, "Input");
     setupFader(gateSlider, gateLabel, "Gate");
     setupFader(driveSlider, driveLabel, "Drive");
+    setupFader(compSlider, compLabel, "Comp");
+    setupKnob(tightKnob);
     setupFader(toneSlider, toneLabel, "Tone");
     setupFader(modSlider, modLabel, "Mod");
     setupFader(spaceSlider, spaceLabel, "Space");
@@ -77,11 +80,40 @@ DecimulGuitarsEditor::DecimulGuitarsEditor(DecimulGuitarsProcessor& p)
     setupKnobLabel(spaceKnobLabel, "PRE-DELAY");
     setupKnobLabel(echoKnobLabel, "FEEDBACK");
     setupKnobLabel(limitLabel, "LIMIT");
+    setupKnobLabel(tightKnobLabel, "TIGHT");
+    setupKnobLabel(cabIrLabel, "");
+    cabIrLabel.setMinimumHorizontalScale(0.6f);
 
     setupSelector(gateModeSel, { "Fast", "Med", "Slow" }, ParamIDs::gateMode);
     setupSelector(driveModeSel, { "Tube", "Fuzz", "Boost" }, ParamIDs::driveMode);
     setupSelector(toneModeSel, { "Scoop", "Flat", "Bright" }, ParamIDs::toneMode);
-    setupSelector(cabModeSel, { "Combo", "Stack", "DI" }, ParamIDs::cabMode);
+    setupSelector(cabModeSel, { "Combo 1x12", "Stack 4x12", "DI", "Open 2x12", "Bright 1x10", "Custom IR" }, ParamIDs::cabMode);
+    setupSelector(compModeSel, { "Smooth", "Sustain", "Squash" }, ParamIDs::compMode);
+    addAndMakeVisible(loadIrButton);
+    loadIrButton.onClick = [this]
+    {
+        irChooser = std::make_unique<juce::FileChooser>("Impulse response (WAV / AIFF)", juce::File(), "*.wav;*.aif;*.aiff");
+        irChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                               [this](const juce::FileChooser& fc)
+                               {
+                                   const auto file = fc.getResult();
+                                   if (file.existsAsFile() && processorRef.loadCustomIr(file))
+                                       if (auto* p = processorRef.apvts.getParameter(ParamIDs::cabMode))
+                                       {
+                                           p->beginChangeGesture();
+                                           p->setValueNotifyingHost(p->convertTo0to1((float) cab::custom));
+                                           p->endChangeGesture();
+                                           auto* en = processorRef.apvts.getParameter(ParamIDs::cabEnabled);
+                                           en->setValueNotifyingHost(1.0f);
+                                       }
+                               });
+    };
+    addAndMakeVisible(compGrMeter);
+    addAndMakeVisible(tunerDisplay);
+    presetBar = std::make_unique<DecimuPresetBar>(processorRef.apvts, guitarsPresets());
+    addAndMakeVisible(*presetBar);
+    driveView = std::make_unique<DriveCurveView>(processorRef.apvts);
+    addAndMakeVisible(*driveView);
     setupSelector(modModeSel, { "Chorus", "Flanger", "Phaser" }, ParamIDs::modMode);
     setupSelector(spaceModeSel, { "Room", "Plate", "Hall" }, ParamIDs::spaceMode);
     setupSelector(echoDivisionSel, { "Slap", "8th", "Quarter" }, ParamIDs::echoDivision);
@@ -89,7 +121,7 @@ DecimulGuitarsEditor::DecimulGuitarsEditor(DecimulGuitarsProcessor& p)
     // LEDs clickeables: on/off de todo el módulo (feedback directo de testing real).
     // driveLedBtn sumado en la 2da ronda (Drive era el único módulo del core sin
     // apagador propio — reportado en testing).
-    for (auto* led : { &driveLedBtn, &toneLedBtn, &modLedBtn, &spaceLedBtn, &echoLedBtn, &cabLedBtn })
+    for (auto* led : { &driveLedBtn, &toneLedBtn, &modLedBtn, &spaceLedBtn, &echoLedBtn, &cabLedBtn, &compLedBtn })
         addAndMakeVisible(led);
 
     addAndMakeVisible(bypassButton);
@@ -99,6 +131,7 @@ DecimulGuitarsEditor::DecimulGuitarsEditor(DecimulGuitarsProcessor& p)
     // Toggle de sync (2da ronda de testing: "el BPM manual no influye en nada" — es
     // porque el host manda cuando da un tempo válido; este switch deja forzar el
     // manual/Tap). No es parámetro APVTS, se guarda directo en el processor.
+    hostSyncButton.setClickingTogglesState(true);
     hostSyncButton.setToggleState(processorRef.hostSyncEnabled.load(), juce::dontSendNotification);
     hostSyncButton.onClick = [this] { processorRef.hostSyncEnabled.store(hostSyncButton.getToggleState()); };
     addAndMakeVisible(hostSyncButton);
@@ -148,6 +181,9 @@ DecimulGuitarsEditor::DecimulGuitarsEditor(DecimulGuitarsProcessor& p)
     spaceEnabledAttach = std::make_unique<ButtonAttachment>(apvts, ParamIDs::spaceEnabled, spaceLedBtn);
     echoEnabledAttach  = std::make_unique<ButtonAttachment>(apvts, ParamIDs::echoEnabled, echoLedBtn);
     cabEnabledAttach   = std::make_unique<ButtonAttachment>(apvts, ParamIDs::cabEnabled, cabLedBtn);
+    compAttach         = std::make_unique<SliderAttachment>(apvts, ParamIDs::compAmount, compSlider);
+    tightAttach        = std::make_unique<SliderAttachment>(apvts, ParamIDs::driveTight, tightKnob);
+    compEnabledAttach  = std::make_unique<ButtonAttachment>(apvts, ParamIDs::compEnabled, compLedBtn);
 
     // ---- Tooltips: inglés por defecto; el botón EN/ES de abajo los pasa a español ----
     addAndMakeVisible(tips.getSwitch());
@@ -162,8 +198,8 @@ DecimulGuitarsEditor::DecimulGuitarsEditor(DecimulGuitarsProcessor& p)
 
     tips.add(driveSlider, "Drive amount, 0 to 100 %: gain into the saturator, up to +40 dB, oversampled 4x.",
              "Cantidad de Drive, 0 a 100 %: ganancia hacia el saturador, hasta +40 dB, con sobremuestreo 4x.");
-    tips.add(driveModeSel, "Drive character: Tube, Fuzz or Boost. Different saturation curves, not just more gain.",
-             "Carácter del Drive: Tube, Fuzz o Boost. Curvas de saturación distintas, no solo más ganancia.");
+    tips.add(driveModeSel, "Drive character: Tube (asymmetric, warm, like a valve amp), Fuzz (hard and buzzy) or Boost (gentle push).",
+             "Carácter del Drive: Tube (asimétrico, cálido, como un ampli valvular), Fuzz (duro y zumbón) o Boost (empujón suave).");
     tips.add(driveLedBtn, "Drive on/off. Switches the whole module off without touching its fader.",
              "Drive on/off. Apaga el módulo entero sin tocar su fader.");
 
@@ -176,8 +212,27 @@ DecimulGuitarsEditor::DecimulGuitarsEditor(DecimulGuitarsProcessor& p)
     tips.add(toneLedBtn, "Tone on/off. Switches the whole module off without touching its fader.",
              "Tone on/off. Apaga el módulo entero sin tocar su fader.");
 
-    tips.add(cabModeSel, "Cabinet: Combo, Stack or DI (no cabinet colour even if the LED is on).",
-             "Gabinete: Combo, Stack o DI (sin color de gabinete aunque el LED esté prendido).");
+    tips.add(cabModeSel, "Cabinet (impulse response): Combo 1x12, Stack 4x12, Open 2x12 and Bright 1x10 are modelled responses of close-miked speakers; DI = no cabinet; Custom IR = the WAV you load with LOAD IR.",
+             "Gabinete (respuesta al impulso): Combo 1x12, Stack 4x12, Open 2x12 y Bright 1x10 son respuestas modeladas de parlantes microfoneados de cerca; DI = sin gabinete; Custom IR = el WAV que cargues con LOAD IR.");
+    tips.add(loadIrButton, "Load your own impulse response (a WAV of a miked cabinet, like the ones sold or shared online). It is remembered with the session.",
+             "Cargá tu propia respuesta al impulso (un WAV de un gabinete microfoneado, como los que se venden o comparten en internet). Queda guardado con la sesión.");
+    tips.add(compSlider, "Comp: evens out the playing and adds sustain, 0 to 100 %. It works the same whatever your input level is (the threshold follows the average level) and the volume is compensated automatically. The red bar shows how many dB it is turning down.",
+             "Comp: empareja lo que tocás y suma sustain, 0 a 100 %. Funciona igual con cualquier nivel de entrada (el umbral sigue al nivel promedio) y el volumen se compensa solo. La barra roja muestra cuántos dB está bajando.");
+    tips.add(compModeSel, "Comp character: Smooth (even, transparent), Sustain (long notes, the classic compressor pedal) or Squash (flattens the pick attack: country, funk).",
+             "Carácter del Comp: Smooth (parejo, transparente), Sustain (notas largas, el pedal compresor clásico) o Squash (aplasta el ataque de la púa: country, funk).");
+    tips.add(compLedBtn, "Comp on/off.", "Comp on/off.");
+    tips.add(compGrMeter, "How many dB the compressor is turning down right now.", "Cuántos dB está bajando el compresor en este momento.");
+    tips.add(tightKnob, "Tight: cuts the lows before the drive, so heavy distortion stays tight and does not get muddy. Up to 400 Hz.",
+             "Tight: corta los graves antes del drive, así la distorsión fuerte queda apretada y no embarra. Hasta 400 Hz.");
+    tips.add(tunerDisplay, "Tuner: the note you are playing and how many cents it is off (green = in tune). It listens to the input.",
+             "Afinador: la nota que estás tocando y cuántos cents está corrida (verde = afinada). Escucha la entrada.");
+    tips.add(presetBar->getBox(), "Factory presets: clean, crunch, lead, heavy rhythm, fuzz, ambient and surf. Then adjust to taste.",
+             "Presets de fábrica: limpia, crunch, lead, rítmica pesada, fuzz, ambient y surf. Después ajustá a gusto.");
+    tips.add(presetBar->getSlotButton(0), "A/B: two settings to compare. Switching saves the current one and loads the other (the first time B starts as a copy of A).",
+             "A/B: dos ajustes para comparar. Al cambiar se guarda el actual y se carga el otro (la primera vez B arranca como copia de A).");
+    tips.add(presetBar->getSlotButton(1), "A/B: two settings to compare.", "A/B: dos ajustes para comparar.");
+    tips.add(*driveView, "What the Drive does to the wave: soft rounding (Tube), hard clipping (Fuzz) or a gentle push (Boost). Flat line = Drive off.",
+             "Lo que le hace el Drive a la onda: redondeo suave (Tube), recorte duro (Fuzz) o empujón suave (Boost). Línea sin deformar = Drive apagado.");
     tips.add(cabLedBtn, "Cab on/off. When on it is 100 % wet: there is no partial blend.",
              "Cab on/off. Prendido es 100 % wet: no hay mezcla parcial.");
 
@@ -187,7 +242,7 @@ DecimulGuitarsEditor::DecimulGuitarsEditor(DecimulGuitarsProcessor& p)
     tips.add(modLedBtn, "Modulation on/off. Switches the whole module off without touching its fader.",
              "Modulation on/off. Apaga el módulo entero sin tocar su fader.");
 
-    tips.add(spaceSlider, "Space: reverb level, 0 to 100 %.", "Space: nivel de la reverb, 0 a 100 %.");
+    tips.add(spaceSlider, "Space: reverb level, 0 to 100 %. The curve is gentle: 20-40 % is a normal amount.", "Space: nivel de la reverb, 0 a 100 %. La curva es suave: 20-40 % es una cantidad normal.");
     tips.add(spacePreDelayKnob, "Reverb pre-delay, 0 to 500 ms: time before the reverb starts.",
              "Pre-delay de la reverb, 0 a 500 ms: tiempo antes de que arranque la reverb.");
     tips.add(spaceModeSel, "Reverb type: Room, Plate or Hall.", "Tipo de reverb: Room (sala), Plate (plate) o Hall.");
@@ -217,8 +272,11 @@ DecimulGuitarsEditor::DecimulGuitarsEditor(DecimulGuitarsProcessor& p)
     tips.add(hostSyncButton, "SYNC on: the host tempo wins when it is available (default). Off: forces the manual BPM / TAP even with a host.",
              "SYNC on: manda el tempo del host cuando está disponible (default). Off: fuerza el BPM manual / TAP aunque haya host.");
 
-    setSize(1180, 560);
-    setResizable(true, true);
+    content.adoptChildrenOf(*this, [this](juce::Graphics& g) { paintContent(g); });
+    tips.add(content.getSizeButton(), "Window size: 75, 100, 125 or 150 %. You can also drag the corner.",
+             "Tamaño de la ventana: 75, 100, 125 o 150 %. También se puede arrastrar la esquina.");
+    content.setupResizing(*this);
+    setSize(1400, 600);
     startTimerHz(30);
 }
 
@@ -228,9 +286,9 @@ DecimulGuitarsEditor::~DecimulGuitarsEditor()
     setLookAndFeel(nullptr);
 }
 
-void DecimulGuitarsEditor::paint(juce::Graphics& g)
+void DecimulGuitarsEditor::paintContent(juce::Graphics& g)
 {
-    auto full = getLocalBounds().toFloat();
+    auto full = content.base().toFloat();
     DecimuChrome::paintChassisBackground(g, full, 14.0f);
     DecimuChrome::paintRackHandles(g, full);
     DecimuChrome::paintCornerScrews(g, full, 12.0f);
@@ -256,23 +314,54 @@ void DecimulGuitarsEditor::paint(juce::Graphics& g)
     }
     if (wordmarkImage.isValid())
     {
-        auto wordmarkArea = logoArea.withSizeKeepingCentre(
-            juce::jmin(logoArea.getWidth(), 200), logoArea.getHeight() - 14);
+        auto wordmarkArea = logoArea.removeFromLeft(juce::jmin(logoArea.getWidth(), 200)).reduced(0, 7);
         g.drawImage(wordmarkImage, wordmarkArea.toFloat(), juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid);
+        logoArea.removeFromLeft(18);
+    }
+    // 1.0: nombre y versión, como en el resto de la suite
+    g.setColour(DecimuColours::accentPrimary);
+    g.setFont(lookAndFeel.monoFont(22.0f));
+    g.drawText("GUITARS", logoArea, juce::Justification::centredLeft);
+    {
+        const int nameW = juce::GlyphArrangement::getStringWidthInt(lookAndFeel.monoFont(22.0f), "GUITARS");
+        g.setColour(DecimuColours::textMuted);
+        g.setFont(lookAndFeel.monoFont(15.0f));
+        g.drawText("1.0", logoArea.withTrimmedLeft(nameW + 10), juce::Justification::centredLeft);
+    }
+
+    // 1.0: títulos de sección
+    g.setFont(lookAndFeel.monoFont(13.0f));
+    for (const auto& s : sections)
+    {
+        auto a = s.area.reduced(6, 0);
+        g.setColour(DecimuColours::accentPrimary.withAlpha(0.35f));
+        g.drawHorizontalLine(a.getCentreY(), (float) a.getX(), (float) a.getRight());
+        const int tw = juce::GlyphArrangement::getStringWidthInt(lookAndFeel.monoFont(13.0f), s.name) + 16;
+        g.setColour(DecimuColours::panel);
+        g.fillRect(a.withSizeKeepingCentre(tw, a.getHeight()));
+        g.setColour(DecimuColours::accentPrimary.withAlpha(0.85f));
+        g.drawText(s.name, a, juce::Justification::centred);
     }
 
     g.setColour(DecimuColours::textMuted);
     g.setFont(lookAndFeel.monoFont(13.0f));
-    auto footer = getLocalBounds().removeFromBottom(22).reduced(16, 3);
+    auto footer = content.base().removeFromBottom(22).reduced(16, 3);
     g.drawText("DECIMULABS - GUITARS - GPLv3", footer, juce::Justification::centredLeft);
     g.drawText("decimulabs.com", footer, juce::Justification::centredRight);
 }
 
 void DecimulGuitarsEditor::resized()
 {
-    tips.layout(getLocalBounds());
+    content.fit(*this);
+    layoutContent();
+}
 
-    auto content = getLocalBounds().reduced(22, 18);
+void DecimulGuitarsEditor::layoutContent()
+{
+    tips.layout(content.base());
+    content.getSizeButton().setBounds(content.base().removeFromBottom(22).reduced(16, 2).removeFromRight(190).removeFromLeft(54));
+
+    auto content = this->content.base().reduced(22, 18);
 
     topbarRect = content.removeFromTop(54);
     content.removeFromTop(10);
@@ -281,6 +370,12 @@ void DecimulGuitarsEditor::resized()
     auto header = topbarRect.reduced(10, 8);
     bypassButton.setBounds(header.removeFromRight(110));
     vuArc.setBounds(header.removeFromRight(96).reduced(2));
+    header.removeFromRight(14);
+    tunerDisplay.setBounds(header.removeFromRight(150).reduced(0, 2));
+    header.removeFromRight(14);
+    presetBar->setBounds(header.removeFromRight(juce::jmin(300, header.getWidth() / 2)).reduced(0, 6));
+    header.removeFromRight(14);
+    driveView->setBounds(header.removeFromRight(170).reduced(0, 1));
     header.removeFromRight(10);
     headerLogoArea = header;
 
@@ -303,7 +398,14 @@ void DecimulGuitarsEditor::resized()
     }
 
     auto mainArea = mainCompRect.reduced(8);
-    const int colW = mainArea.getWidth() / 7;
+    auto sectionRow = mainArea.removeFromTop(18);
+    const int colW = mainArea.getWidth() / 8;
+    {
+        sections.clear();
+        sections.push_back({ sectionRow.withX(mainArea.getX()).withWidth(colW * 2), "DYNAMICS" });
+        sections.push_back({ sectionRow.withX(mainArea.getX() + colW * 2).withWidth(colW * 3), "AMP" });
+        sections.push_back({ sectionRow.withX(mainArea.getX() + colW * 5).withWidth(mainArea.getWidth() - colW * 5), "EFFECTS" });
+    }
 
     auto layoutSimpleModule = [&](juce::Rectangle<int> col, DecimuLedStackSelector& sel,
                                    juce::Slider& slider, juce::Label& label)
@@ -342,7 +444,7 @@ void DecimulGuitarsEditor::resized()
         slider.setBounds(col);
     };
 
-    // Cab: sin fader ni knob — LED + selector nada más, centrado en la columna.
+    // Cab (v1.0): LED + selector de 6 gabinetes + LOAD IR y el nombre del IR cargado.
     auto layoutToggleModule = [&](juce::Rectangle<int> col, DecimuLedButton& led,
                                    DecimuLedStackSelector& sel, juce::Label& label)
     {
@@ -354,8 +456,10 @@ void DecimulGuitarsEditor::resized()
         led.setBounds(ledArea.withSizeKeepingCentre(ledSize, ledSize));
         col.removeFromTop(8);
 
-        auto selArea = col.removeFromTop(48);
-        sel.setBounds(selArea);
+        sel.setBounds(col.removeFromTop(juce::jmin(132, col.getHeight() - 60)));
+        col.removeFromTop(10);
+        loadIrButton.setBounds(col.removeFromTop(24));
+        cabIrLabel.setBounds(col.removeFromTop(16));
     };
 
     // Drive: como layoutSimpleModule pero con LED arriba — sumado en 2da ronda de
@@ -376,7 +480,19 @@ void DecimulGuitarsEditor::resized()
     };
 
     layoutSimpleModule(mainArea.removeFromLeft(colW), gateModeSel, gateSlider, gateLabel);
-    layoutSimpleModuleWithLed(mainArea.removeFromLeft(colW), driveLedBtn, driveModeSel, driveSlider, driveLabel);
+    {
+        // Comp: LED + selector + fader con el medidor de reducción al costado
+        auto col = mainArea.removeFromLeft(colW);
+        auto c = col.reduced(4);
+        c.removeFromBottom(20);
+        c.removeFromTop(ledAreaH + 48);
+        compGrMeter.setBounds(c.removeFromRight(26).reduced(0, 4));
+        layoutSimpleModuleWithLed(col.withTrimmedRight(26), compLedBtn, compModeSel, compSlider, compLabel);
+        compLabel.setBounds(col.reduced(4).removeFromBottom(20));
+    }
+    // Drive (v1.0): con la perilla TIGHT
+    layoutKnobModule(mainArea.removeFromLeft(colW), driveLedBtn, tightKnob, tightKnobLabel, driveModeSel, driveSlider, driveLabel);
+    juce::ignoreUnused(layoutSimpleModuleWithLed);
 
     toneCompRect = mainArea.removeFromLeft(colW);
     layoutKnobModule(toneCompRect, toneLedBtn, toneMidKnob, toneKnobLabel, toneModeSel, toneSlider, toneLabel);
@@ -443,4 +559,54 @@ void DecimulGuitarsEditor::timerCallback()
     modModeSel.setSelectedIndex((int) apvts.getRawParameterValue(ParamIDs::modMode)->load());
     spaceModeSel.setSelectedIndex((int) apvts.getRawParameterValue(ParamIDs::spaceMode)->load());
     echoDivisionSel.setSelectedIndex((int) apvts.getRawParameterValue(ParamIDs::echoDivision)->load());
+    compModeSel.setSelectedIndex((int) apvts.getRawParameterValue(ParamIDs::compMode)->load());
+    compGrMeter.setReduction(processorRef.compReductionDb.load());
+
+    const int cabMode = (int) apvts.getRawParameterValue(ParamIDs::cabMode)->load();
+    const auto irName = processorRef.getCustomIrName();
+    cabIrLabel.setText(cabMode == cab::custom ? (irName.isNotEmpty() ? irName : juce::String("(no IR)")) : juce::String(), juce::dontSendNotification);
+
+    updateTuner();
+
+    // 1.0: la pantalla del drive y los módulos apagados se atenúan
+    driveView->repaint();
+    auto en = [&](const juce::String& id) { return apvts.getRawParameterValue(id)->load() > 0.5f; };
+    auto dim = [](bool on, std::initializer_list<juce::Component*> cs) { for (auto* c : cs) c->setAlpha(on ? 1.0f : 0.3f); };
+    dim(en(ParamIDs::compEnabled), { &compSlider, &compModeSel, &compGrMeter, &compLabel });
+    dim(en(ParamIDs::driveEnabled), { &driveSlider, &tightKnob, &tightKnobLabel, &driveModeSel, &driveLabel });
+    dim(en(ParamIDs::toneEnabled), { &toneSlider, &toneMidKnob, &toneKnobLabel, &toneModeSel, &toneLabel });
+    dim(en(ParamIDs::cabEnabled), { &cabModeSel, &loadIrButton, &cabIrLabel, &cabLabel });
+    dim(en(ParamIDs::modEnabled), { &modSlider, &modRateKnob, &modKnobLabel, &modModeSel, &modLabel });
+    dim(en(ParamIDs::spaceEnabled), { &spaceSlider, &spacePreDelayKnob, &spaceKnobLabel, &spaceModeSel, &spaceLabel });
+    dim(en(ParamIDs::echoEnabled), { &echoSlider, &echoFeedbackKnob, &echoKnobLabel, &echoDivisionSel, &echoLabel });
+}
+
+void DecimulGuitarsEditor::updateTuner()
+{
+    // la entrada llega a la frecuencia del host; se baja a ~24 kHz promediando de a pares (o más)
+    const double sr = processorRef.getSampleRate() > 0.0 ? processorRef.getSampleRate() : 48000.0;
+    const int factor = juce::jmax(1, (int) std::lround(sr / 24000.0));
+    int n;
+    while ((n = processorRef.readTunerAudio(tunerScratch.data(), (int) tunerScratch.size())) > 0)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            tunerDecimAcc += tunerScratch[(size_t) i];
+            if (++tunerDecimCount >= factor)
+            {
+                tunerRing[(size_t) tunerPos] = tunerDecimAcc / (float) factor;
+                tunerPos = (tunerPos + 1) % (int) tunerRing.size();
+                tunerDecimAcc = 0.0f;
+                tunerDecimCount = 0;
+            }
+        }
+        if (n < (int) tunerScratch.size())
+            break;
+    }
+    if (++tunerTick % 3 != 0)   // ~10 lecturas por segundo
+        return;
+    const int len = (int) tunerWork.size();
+    for (int i = 0; i < len; ++i)
+        tunerWork[(size_t) i] = tunerRing[(size_t) ((tunerPos - len + i + (int) tunerRing.size() * 2) % (int) tunerRing.size())];
+    tunerDisplay.setReading(tuner::detect(tunerWork.data(), len, sr / factor));
 }

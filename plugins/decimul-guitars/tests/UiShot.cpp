@@ -1,16 +1,52 @@
 // Renderiza el editor de Guitars a un PNG sin DAW ni ventana.
-// Uso: GuitarsUiShot.exe ruta.png
+// Uso: GuitarsUiShot.exe ruta.png [preset] [escala]   (preset: índice de los de fábrica; escala: 0.75..1.5)
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
+#include "../Source/Presets.h"
+#include <cmath>
 
 int main(int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
 
     DecimulGuitarsProcessor proc;
+    proc.setRateAndBufferSizeDetails(48000.0, 512);
+    proc.prepareToPlay(48000.0, 512);
+    if (argc > 2)
+    {
+        DecimuPresetBar bar(proc.apvts, guitarsPresets());
+        bar.apply(juce::String(argv[2]).getIntValue());
+    }
     std::unique_ptr<juce::AudioProcessorEditor> editor(proc.createEditor());
-    // Deja correr el timer del editor para que dibuje su primer cuadro.
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(400);
+    if (argc > 3)
+    {
+        const float s = (float) juce::String(argv[3]).getDoubleValue();
+        editor->setSize(juce::roundToInt(1400 * s), juce::roundToInt(600 * s));
+    }
+    proc.syncCabNow();
+    juce::Thread::sleep(300);
+
+    // una guitarra de juguete (La2 con armónicos, rasguido cada 0.5 s) para que se muevan medidores y afinador
+    juce::MidiBuffer midi;
+    for (int k = 0; k < 280; ++k)
+    {
+        juce::AudioBuffer<float> b(2, 512);
+        for (int i = 0; i < 512; ++i)
+        {
+            const double t = (k * 512 + i) / 48000.0, ph = std::fmod(t, 0.5);
+            double s = 0.0;
+            for (int h = 1; h <= 6; ++h) s += std::sin(2.0 * juce::MathConstants<double>::pi * 110.0 * h * t) / h;
+            const float v = (float) (0.25 * std::exp(-ph * 3.0) * s);
+            b.setSample(0, i, v);
+            b.setSample(1, i, v);
+        }
+        proc.processBlock(b, midi);
+        if (k % 8 == 0)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+    }
+    if (auto* ed = dynamic_cast<DecimulGuitarsEditor*>(editor.get()))
+        for (int i = 0; i < 4; ++i) ed->pumpNow();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
     auto image = editor->createComponentSnapshot(editor->getLocalBounds(), true, 1.0f);
 
     juce::File out(argc > 1 ? argv[1] : "guitars.png");
