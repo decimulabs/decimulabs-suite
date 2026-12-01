@@ -425,6 +425,21 @@ int main(int argc, char** argv)
             bb.freq = f0;
             p->writeBand(0, bb);
             d.refresh();
+
+            // Si el soltar se pierde (alt-tab, un cartel del host), el solo no queda trabado: el
+            // editor ve que no hay ningún botón del mouse apretado y lo suelta.
+            solo.mouseDown(sev({ 10.0f, 10.0f }, left, false));
+            const bool stuck = p->soloBand.load() == 0;
+            ed->releaseStuckSolo();
+            check(stuck && p->soloBand.load() == -1, "Solo sin soltar (el mouseUp se perdió): se suelta solo");
+            solo.mouseUp(sev({ 10.0f, 10.0f }, none, false));
+
+            // El solo elegido desde el menú sí queda puesto (es a propósito).
+            p->soloHold.store(false);
+            p->soloBand.store(0);
+            ed->releaseStuckSolo();
+            check(p->soloBand.load() == 0, "Solo desde el menú: queda puesto hasta sacarlo");
+            p->soloBand.store(-1);
         }
 
         // Arrastrar una octava a la derecha y 3 dB abajo.

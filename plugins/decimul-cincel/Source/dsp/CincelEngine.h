@@ -13,6 +13,7 @@
 #include "CincelLinear.h"
 #include "CincelOversampler.h"
 #include "CincelSpectral.h"
+#include <cstring>
 
 namespace cincel
 {
@@ -284,7 +285,32 @@ public:
     /** Para los tests: el modo con el que se está procesando. */
     Mode currentMode() const { return curMode; }
 
+    /** Cuántas veces se reinició el proceso porque algo salió roto (para los tests). */
+    int recoveries = 0;
+
 private:
+    /** NaN, infinito o un valor absurdo → 0. Por bits: con /fp:fast std::isfinite no es confiable. */
+    static double sanitize(float x)
+    {
+        uint32_t u;
+        std::memcpy(&u, &x, sizeof(u));
+        if ((u & 0x7f800000u) == 0x7f800000u)
+            return 0.0;
+        return std::clamp((double) x, -1.0e4, 1.0e4);
+    }
+
+    static bool blockIsSane(const double* x, int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            uint64_t u;
+            std::memcpy(&u, x + i, sizeof(u));
+            if ((u & 0x7ff0000000000000ull) == 0x7ff0000000000000ull || std::abs(x[i]) > 1.0e6)
+                return false;
+        }
+        return true;
+    }
+
     int configLatency(Mode m, int res, bool spec) const
     {
         int l = 0;
@@ -440,24 +466,26 @@ private:
                  && (wantMode != curMode || (wantMode == Mode::LinearPhase && wantRes != curRes) || wantSpectral != curSpectral))
             switching = true;
 
-        // Entrada a double; copia sin procesar (para la dinámica y la señal seca).
+        // Entrada a double; copia sin procesar (para la dinámica y la señal seca). Una muestra rota
+        // (NaN o infinito, de otro plugin o del host) se cambia por cero: si entrara a los filtros
+        // los dejaría en NaN para siempre y el EQ quedaría mudo hasta recargarlo.
         for (int i = 0; i < n; ++i)
         {
-            bufL[(size_t) i] = inL[(size_t) i] = L[i];
+            bufL[(size_t) i] = inL[(size_t) i] = sanitize(L[i]);
             if (st)
-                bufR[(size_t) i] = inR[(size_t) i] = R[i];
+                bufR[(size_t) i] = inR[(size_t) i] = sanitize(R[i]);
         }
         const double* sl = nullptr;
         const double* sr = nullptr;
         if (scInL != nullptr)
         {
             for (int i = 0; i < n; ++i)
-                scL[(size_t) i] = scInL[i];
+                scL[(size_t) i] = sanitize(scInL[i]);
             sl = scL.data();
             if (scInR != nullptr)
             {
                 for (int i = 0; i < n; ++i)
-                    scR[(size_t) i] = scInR[i];
+                    scR[(size_t) i] = sanitize(scInR[i]);
                 sr = scR.data();
             }
         }
@@ -484,11 +512,39 @@ private:
                 break;
             case Mode::LinearPhase:
                 runLinearPhase(n, eff.data(), g, sl, sr);
+                // Sin FIR armado todavía (el hilo no llegó o se frenó): sale la señal seca
+                // alineada en vez de silencio, y cuando llega el FIR entra con un fundido.
+                if (activeKernel < 0)
+                {
+                    warmup = std::max(warmup, n + 1);
+                    wetMix = 0.0;
+                }
                 break;
         }
 
         if (curSpectral)
             spectral.process(pl, pr, sl, sr, n, eff.data(), g.dyn);
+
+        // Red de seguridad: si algo adentro se rompió (NaN o un valor absurdo), se reinicia el
+        // proceso y vuelve solo, en vez de quedar mudo.
+        if (!blockIsSane(pl, n) || (pr != nullptr && !blockIsSane(pr, n)))
+        {
+            ++recoveries;
+            zl.reset();
+            np.reset();
+            conv.reset();   // el FIR armado se conserva: solo se vacían las líneas de retardo
+            lpDyn.reset();
+            spectral.reset();
+            solo.reset();
+            for (int i = 0; i < n; ++i)
+            {
+                pl[i] = 0.0;
+                if (pr != nullptr)
+                    pr[i] = 0.0;
+            }
+            warmup = curLatency + 64;
+            wetMix = 0.0;
+        }
 
         // Señal seca alineada con lo procesado (reusa los buffers de entrada).
         for (int i = 0; i < n; ++i)

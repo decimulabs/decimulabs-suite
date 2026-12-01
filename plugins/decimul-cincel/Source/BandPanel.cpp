@@ -23,6 +23,7 @@ BandPanel::BandPanel(DecimulCincelProcessor& p, DecimuTooltips& t) : proc(p), ti
         proc.undoManager.beginNewTransaction();
         soloStartFreq = proc.readBand(band).freq;
         soloHeld = true;
+        proc.soloHold.store(true);
         proc.soloBand.store(band);
     };
     soloPill.onDragged = [this](int dx)

@@ -838,11 +838,26 @@ void DecimulCincelEditor::layoutContent(juce::Rectangle<int> bounds)
 
 }
 
+void DecimulCincelEditor::releaseStuckSolo()
+{
+    // Solo de "mantener apretado" cuyo soltar se perdió (alt-tab, un cartel del host, soltar fuera
+    // de la ventana): si ya no hay ningún botón del mouse apretado, se suelta. Si no, el EQ quedaba
+    // escuchando una sola banda (casi mudo) hasta cerrar la ventana.
+    if (processorRef.soloHold.load() && processorRef.soloBand.load() >= 0
+        && !juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown())
+    {
+        processorRef.soloBand.store(-1);
+        processorRef.soloHold.store(false);
+    }
+}
+
 void DecimulCincelEditor::timerCallback()
 {
     const bool es = tips.getLanguage() == DecimuLang::Lang::es;
     if (es != spanish)
         updateLanguage();
+
+    releaseStuckSolo();
 
     display.refresh();
     if (display.getPrimary() != bandPanel.getBand())

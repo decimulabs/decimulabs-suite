@@ -1,3 +1,5 @@
+#include <cstring>
+#include <limits>
 // Test rápido del motor de Cincel, sin JUCE: se compila con tests\build_dsp.bat.
 // Mide en números lo que el oído no puede verificar acá: que las curvas digitales sigan a las
 // analógicas, que cada modo haga lo que dice y que nada explote.
@@ -819,6 +821,165 @@ void testFuzzAndChanges()
     }
 }
 
+/** Bits: con /fp:fast std::isfinite puede desaparecer. */
+bool finiteBits(float x)
+{
+    uint32_t u;
+    std::memcpy(&u, &x, 4);
+    return (u & 0x7f800000u) != 0x7f800000u;
+}
+
+/** Sesión larga "realista": música (tono con ruido, silencios), automatización suave y saltos,
+    modos, SPEC, sidechain, solo, carácter, bloques de tamaño variable. Busca NaN y que al final
+    siga sonando (lo que reportó Marcelo: cada tanto el plugin queda mudo). */
+void testSoak()
+{
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    std::normal_distribution<float> gauss(0.0f, 1.0f);
+    int muteWindows = 0, nonFinite = 0;
+    double worst = 0.0;
+    std::string where;
+    for (int trial = 0; trial < 12; ++trial)
+    {
+        const double fs = trial % 3 == 0 ? 44100.0 : (trial % 3 == 1 ? 48000.0 : 96000.0);
+        Rig r(fs);
+        r.e.setOffline(trial % 2 == 0);
+        const int seconds = 40;
+        const int total = (int) (fs * seconds);
+        for (int i = 0; i < 6; ++i)
+        {
+            auto& b = r.bands[(size_t) i];
+            b.used = true;
+            b.enabled = true;
+            b.shape = (Shape) (int) (u(rng) * numShapes);
+            b.slope = (int) (u(rng) * numSlopes);
+            b.freq = (float) (30.0 * std::pow(600.0, u(rng)));
+            b.gainDb = (float) (-12.0 + 24.0 * u(rng));
+            b.q = (float) (0.3 * std::pow(30.0, u(rng)));
+            b.place = (Placement) (int) (u(rng) * numPlacements);
+        }
+        int pos = 0;
+        float envAmp = 0.3f;
+        double ph = 0.0;
+        std::vector<float> L, R, S;
+        while (pos < total)
+        {
+            int n = (int) (32 + u(rng) * 1500);   // el host puede mandar bloques de cualquier tamaño
+            if (u(rng) < 0.05)
+                n = 1 + (int) (u(rng) * 8);
+            n = std::min(n, total - pos);
+            L.assign((size_t) n, 0.0f);
+            R.assign((size_t) n, 0.0f);
+            S.assign((size_t) n, 0.0f);
+            if (u(rng) < 0.01)
+                envAmp = u(rng) < 0.4 ? 0.0f : (float) std::pow(10.0, -3.0 * u(rng));
+            for (int i = 0; i < n; ++i)
+            {
+                ph += 2.0 * 3.14159265 * 110.0 / fs;
+                const float m = envAmp * (0.5f * (float) std::sin(ph) + 0.15f * gauss(rng));
+                L[(size_t) i] = m;
+                R[(size_t) i] = 0.8f * m + 0.05f * envAmp * gauss(rng);
+                S[(size_t) i] = 0.3f * (float) std::sin(ph * 3.0);
+            }
+            const double ev = u(rng);
+            auto& b = r.bands[(size_t) (u(rng) * 6)];
+            if (ev < 0.30) b.freq = (float) std::clamp(b.freq * std::pow(2.0, (u(rng) - 0.5) * 0.2), 10.0, 30000.0);
+            else if (ev < 0.45) b.gainDb = (float) std::clamp(b.gainDb + (u(rng) - 0.5) * 2.0, -30.0, 30.0);
+            else if (ev < 0.50) b.q = (float) std::clamp(b.q * std::pow(2.0, (u(rng) - 0.5)), 0.025, 40.0);
+            else if (ev < 0.52) { b.dynamic = !b.dynamic; b.rangeDb = (float) (-18.0 + 36.0 * u(rng)); b.autoThreshold = u(rng) < 0.5; }
+            else if (ev < 0.53) b.spectral = !b.spectral;
+            else if (ev < 0.535) b.sidechain = !b.sidechain;
+            else if (ev < 0.545) b.shape = (Shape) (int) (u(rng) * numShapes);
+            else if (ev < 0.55) b.slope = (int) (u(rng) * numSlopes);
+            else if (ev < 0.555) b.place = (Placement) (int) (u(rng) * numPlacements);
+            else if (ev < 0.56) b.enabled = !b.enabled;
+            else if (ev < 0.565) r.g.mode = (Mode) (int) (u(rng) * 3);
+            else if (ev < 0.567) r.g.lpResolution = (int) (u(rng) * numLpResolutions);
+            else if (ev < 0.572) r.g.soloBand = u(rng) < 0.5 ? -1 : (int) (u(rng) * 6);
+            else if (ev < 0.575) r.g.character = (Character) (int) (u(rng) * 3);
+            else if (ev < 0.577) r.g.reserveSpectral = !r.g.reserveSpectral;
+            else if (ev < 0.580) r.g.bypass = !r.g.bypass;
+            else if (ev < 0.582) r.g.gainQ = !r.g.gainQ;
+            else if (ev < 0.584) r.g.autoGain = !r.g.autoGain;
+            if (r.g.soloBand >= 0 && u(rng) < 0.02)
+                r.g.soloBand = -1;
+            if (r.g.bypass && u(rng) < 0.05)
+                r.g.bypass = false;
+
+            const bool sc = trial % 4 == 1;
+            r.e.process(L.data(), R.data(), sc ? S.data() : nullptr, sc ? S.data() : nullptr, n, r.bands.data(), r.g);
+            for (int i = 0; i < n; ++i)
+            {
+                if (!finiteBits(L[(size_t) i]) || !finiteBits(R[(size_t) i]))
+                {
+                    if (nonFinite++ == 0)
+                        where = "trial " + std::to_string(trial) + " t=" + fmt(pos / fs, 2) + " s";
+                }
+                else
+                    worst = std::max(worst, (double) std::abs(L[(size_t) i]));
+            }
+            pos += n;
+        }
+        // Al final: todo prendido y plano, sin solo ni bypass, un tono fuerte 3 s: tiene que sonar.
+        r.g.bypass = false;
+        r.g.soloBand = -1;
+        for (int i = 0; i < 6; ++i)
+        {
+            auto& b = r.bands[(size_t) i];
+            b.enabled = true;
+            b.shape = Shape::Bell;
+            b.gainDb = 0.0f;
+            b.dynamic = false;
+            b.spectral = false;
+        }
+        auto tone = sine(fs, 1000.0, 0.3, (int) (fs * 3));
+        auto toneR = tone;
+        r.run(tone, &toneR);
+        double rms = 0.0;
+        for (size_t i = tone.size() / 2; i < tone.size(); ++i)
+            rms += finiteBits(tone[i]) ? tone[i] * tone[i] : 0.0;
+        rms = std::sqrt(rms / (double) (tone.size() / 2));
+        if (!(rms > 0.1))
+        {
+            ++muteWindows;
+            where += " [mudo al final, trial " + std::to_string(trial) + " rms " + fmt(rms, 4) + "]";
+        }
+    }
+    check(nonFinite == 0 && muteWindows == 0, "Sesión larga (12 x 40 s, automatización, todos los modos): nunca NaN ni mudo",
+          "no finitos " + std::to_string(nonFinite) + ", mudos " + std::to_string(muteWindows) + ", pico " + fmt(worst, 1) + " " + where);
+
+    // Un NaN o infinito que llega de otro plugin no puede dejar al EQ mudo para siempre.
+    for (int m = 0; m < 3; ++m)
+    {
+        Rig r(48000.0);
+        r.g.mode = (Mode) m;
+        r.bands[0].used = r.bands[0].enabled = true;
+        r.bands[0].freq = 500.0f;
+        r.bands[0].gainDb = 6.0f;
+        r.bands[1].used = r.bands[1].enabled = r.bands[1].spectral = r.bands[1].dynamic = true;
+        r.bands[1].freq = 3000.0f;
+        r.bands[1].rangeDb = -6.0f;
+        auto a = sine(48000.0, 1000.0, 0.3, 48000);
+        auto b = a;
+        r.run(a, &b);
+        auto x = sine(48000.0, 1000.0, 0.3, 48000 * 2);
+        x[1000] = std::numeric_limits<float>::quiet_NaN();
+        x[1001] = std::numeric_limits<float>::infinity();
+        auto y = x;
+        r.run(x, &y);
+        double rms = 0.0;
+        bool fin = true;
+        for (size_t i = x.size() / 2; i < x.size(); ++i)
+        {
+            fin = fin && finiteBits(x[i]) && finiteBits(y[i]);
+            rms += finiteBits(x[i]) ? x[i] * x[i] : 0.0;
+        }
+        rms = std::sqrt(rms / (double) (x.size() / 2));
+        check(fin && rms > 0.15, "Un NaN en la entrada no lo deja mudo (modo " + std::to_string(m) + ")", "rms después " + fmt(rms, 3));
+    }
+}
+
 void testFit()
 {
     // Una curva hecha con tres bandas conocidas: el ajuste tiene que reproducirla.
@@ -908,6 +1069,7 @@ int main()
     testSpectral();
     testOutputAndCharacter();
     testFuzzAndChanges();
+    testSoak();
     testFit();
     testCpu();
     std::printf(failures == 0 ? "\nTODO OK\n" : "\nHAY FALLAS: %d\n", failures);

@@ -58,6 +58,10 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
 
+    /** El bypass del host (el botón de Reaper, el de VST3) es el propio: compensa la latencia y no
+        hace clic, y en la lista de automatización aparece un solo "Bypass" en vez de dos. */
+    juce::AudioProcessorParameter* getBypassParameter() const override { return apvts.getParameter(CincelIDs::bypass); }
+
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram(int) override {}
@@ -89,6 +93,8 @@ public:
 
     // ---- Escuchar una banda sola (no es parámetro: no se automatiza) ----
     std::atomic<int> soloBand { -1 };
+    /** El solo actual es de "mantener apretado" (no del menú): si el mouse ya no está apretado, se suelta solo. */
+    std::atomic<bool> soloHold { false };
 
     // ---- Lecturas para la pantalla ----
     SpectrumAnalyzer preAnalyzer, postAnalyzer, scAnalyzer;

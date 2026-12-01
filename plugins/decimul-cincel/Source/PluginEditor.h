@@ -72,6 +72,10 @@ public:
     explicit DecimulCincelEditor(DecimulCincelProcessor&);
     ~DecimulCincelEditor() override;
 
+    /** Suelta un solo de "mantener apretado" si ya no hay ningún botón del mouse apretado (el
+        soltar se perdió). Lo llama el timer; público para los tests. */
+    void releaseStuckSolo();
+
     void paint(juce::Graphics&) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress&) override;

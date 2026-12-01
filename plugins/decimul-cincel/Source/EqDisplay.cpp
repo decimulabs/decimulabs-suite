@@ -873,7 +873,7 @@ void EqDisplay::mouseDown(const juce::MouseEvent& e)
         switch (icon)
         {
             case 0: b.enabled = !b.enabled; proc.writeBand(cb, b); bands[(size_t) cb] = b; break;
-            case 1: setSolo(cb); soloFromCapsule = true; break;
+            case 1: setSolo(cb); proc.soloHold.store(true); soloFromCapsule = true; break;
             case 2: selectOnly(cb); showBandMenu(cb); break;
             default: selectOnly(cb); deleteSelection(); capsuleBand = -1; break;
         }
@@ -918,6 +918,7 @@ void EqDisplay::mouseDown(const juce::MouseEvent& e)
         if (e.mods.isAltDown())
         {
             setSolo(hit);
+            proc.soloHold.store(true);
             soloFromDrag = true;
         }
         return;
@@ -1260,7 +1261,7 @@ void EqDisplay::showBandMenu(int band)
         else if (r == 1) b.dynamic = !b.dynamic;
         else if (r == 2) b.spectral = !b.spectral;
         else if (r == 3) b.sidechain = !b.sidechain;
-        else if (r == 4) { self.setSolo(self.proc.soloBand.load() == band ? -1 : band); return; }
+        else if (r == 4) { self.proc.soloHold.store(false); self.setSolo(self.proc.soloBand.load() == band ? -1 : band); return; }
         else if (r == 5) b.enabled = !b.enabled;
         else if (r == 6) b.gainDb = 0.0f;
         else if (r == 7) { self.deleteSelection(); return; }

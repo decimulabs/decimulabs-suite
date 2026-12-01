@@ -39,6 +39,8 @@ la latencia compensada.
 
 **v0.5 (17/11)**: mini controles al lado del punto al pasar el mouse (encendido, solo apretado, menú, borrar), como el Pro-Q 3; fase natural sobremuestrea solo las bandas de arriba de ~0.1 fs (y el tilt plano), con relevo ordenado al cruzar, ~40 % menos CPU; 9 presets nuevos por instrumento.
 
+**v1.0 (1/12)**: probado en Reaper (curvas medidas = teóricas en los 3 modos, compensación de latencia, renders de fase lineal idénticos, cambio de modo automatizado sin huecos ni clics, sidechain a banda dinámica, estado). Arreglado el silencio que aparecía cada tanto (reportado por Marcelo, que lo usa a diario): una muestra rota (NaN/infinito) que llegaba de otro plugin dejaba mudos para siempre latencia cero y fase natural; ahora la entrada se limpia y, si algo sale roto, el proceso se reinicia solo. También: el solo de "mantener apretado" ya no queda trabado si se pierde el soltar del mouse, la fase lineal deja pasar la señal seca mientras arma su primer FIR (antes, ceros), y en la automatización hay un solo "Bypass" (el botón de bypass del host usa el del plugin, que compensa la latencia). Prueba nueva: sesión larga de 12 × 40 s con automatización al azar.
+
 **Pantalla**: analizador pre/post/sidechain (resolución, velocidad, inclinación 0-6 dB/oct, rango,
 retener picos, congelar), spectrum grab (agarrar un pico crea una banda ahí), zoom ±3/6/12/30 dB,
 teclado de piano, curvas por canal (L/R/S punteadas), dinámica en vivo, lectura con nota musical.
@@ -64,13 +66,15 @@ suenan fuerte en las mismas frecuencias), presets de fábrica y de usuario
 - `tests/build_dsp.bat`: test del motor sin JUCE (segundos). Curvas contra la analógica en 4
   frecuencias de muestreo, mediciones con tonos en los 3 modos, latencias exactas, simetría de fase
   lineal, dinámica, sidechain, solo, Mid/Side, espectral, salida, carácter, 4000 filtros al azar
-  (estabilidad), parámetros al azar por bloque, barridos sin clics, Match/Sketch y CPU.
+  (estabilidad), parámetros al azar por bloque, sesión larga con automatización (nunca NaN ni
+  mudo) y recuperación de un NaN de entrada, barridos sin clics, Match/Sketch y CPU.
+- `tests/build_curve.bat` → `CurvePrint "forma,pendiente,frec,ganancia,q;..."`: la curva analógica
+  en tercios de octava, para comparar con un render medido en el DAW.
 - `CincelEngineTest.exe` (JUCE): parámetros, latencia informada, estado, presets, A/B, deshacer,
   mono, sidechain, instancias. `--screenshot ruta.png [match|piano|ms|dyn]`.
 
 ## Limitaciones conocidas
 
-- Sin probar en un DAW real todavía (ni por oído): lo prueba Marcelo en Reaper.
 - Latencia cero: cortes muy empinados pegados a Nyquist se apartan hasta ~1 dB (fase natural no).
 - La lista de instancias muestra a las otras pistas; no las edita (el Pro-Q sí).
 - Dinámica en fase lineal: el FIR se rehace cuando la ganancia se mueve más de 0.1 dB; en tiempo
