@@ -72,3 +72,9 @@ Si el sidechain no está ruteado, Carve no toca nada y la pantalla avisa.
 - Botón "aprender": captura el espectro del sidechain como curva fija.
 - Modo "escuchar el recorte" (oír sólo lo que se está sacando).
 - Zoom de la pantalla / cambiar el número de bandas.
+
+## v0.2 — pulida (1/12/2026)
+
+- **Presets de fábrica con A/B** (`Source/Presets.h`, `shared/Source/DecimuPresetBar.h`).
+- **Ventana escalable** de 75 a 150 % con botón de tamaño (`shared/Source/DecimuScaledContent.h`): letras, perillas y medidores escalan juntos.
+- Medidores con marca de pico y LED de clip; versión al lado del nombre en el encabezado.

@@ -70,3 +70,8 @@ correlación +1 / -1 / 0; bloques de 1 a 4096 muestras dan lo mismo; ~340x tiemp
 - Sin probar en un DAW ni por oído por mí.
 - No guarda la historia completa de la canción ni exporta informes.
 - Sin modo de canales 5.1 (solo mono y estéreo).
+
+## v0.2 — pulida (1/12/2026)
+
+- **Ventana escalable** de 75 a 150 % con botón de tamaño (`shared/Source/DecimuScaledContent.h`): letras, perillas y medidores escalan juntos.
+- Medidores con marca de pico y LED de clip; versión al lado del nombre en el encabezado.

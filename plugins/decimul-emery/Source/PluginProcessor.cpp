@@ -55,6 +55,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DecimulEmeryProcessor::creat
     params.push_back(std::make_unique<AudioParameterFloat>(
         pid(ParamIDs::outputTrim), "Output", NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f, db));
     params.push_back(std::make_unique<AudioParameterBool>(pid(ParamIDs::bypass), "Bypass", false));
+    params.push_back(std::make_unique<AudioParameterBool>(pid(ParamIDs::autoLevel), "Auto Level", true));
 
     return { params.begin(), params.end() };
 }
@@ -102,6 +103,7 @@ void DecimulEmeryProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     engine.ess.maxReductionDb = get(ParamIDs::essAmount);
     engine.ess.wide = get(ParamIDs::essWide) > 0.5f;
     engine.listenEss = get(ParamIDs::essListen) > 0.5f;
+    engine.autoLevel = get(ParamIDs::autoLevel) > 0.5f;
 
     engine.pop.on = get(ParamIDs::popOn) > 0.5f;
     engine.pop.freqTarget = get(ParamIDs::popFreq);

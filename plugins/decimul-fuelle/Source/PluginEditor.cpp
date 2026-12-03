@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
+#include "Presets.h"
 
 namespace
 {
@@ -51,9 +52,17 @@ DecimulFuelleEditor::DecimulFuelleEditor(DecimulFuelleProcessor& p)
     addAndMakeVisible(meterL);
     addAndMakeVisible(meterR);
 
+    // pulida v0.2: presets de fábrica con A/B
+    presetBar = std::make_unique<DecimuPresetBar>(processorRef.apvts, factoryPresets());
+    addAndMakeVisible(*presetBar);
+    presetBar->getBox().setTooltip(juce::String(juce::CharPointer_UTF8("Presets de fábrica: un punto de partida. Después ajustá a gusto.")));
+    presetBar->getSlotButton(0).setTooltip(juce::String(juce::CharPointer_UTF8("A/B: dos ajustes para comparar. Al cambiar se guarda el actual y se carga el otro.")));
+    presetBar->getSlotButton(1).setTooltip(juce::String(juce::CharPointer_UTF8("A/B: dos ajustes para comparar.")));
+    // pulida v0.2: ventana escalable de 75 a 150 %
+    content.adoptChildrenOf(*this, [this](juce::Graphics& g) { paintContent(g); });
+    content.getSizeButton().setTooltip(juce::String(juce::CharPointer_UTF8("Tamaño de la ventana: 75, 100, 125 o 150 %. También se puede arrastrar la esquina.")));
+    content.setupResizing(*this);
     setSize(900, 520);
-    setResizable(true, true);
-    setResizeLimits(780, 460, 1500, 900);
     startTimerHz(30);
 }
 
@@ -65,11 +74,23 @@ DecimulFuelleEditor::~DecimulFuelleEditor()
 
 void DecimulFuelleEditor::resized()
 {
-    auto content = getLocalBounds().reduced(22, 18);
+    content.fit(*this);
+    layoutContent();
+}
+
+void DecimulFuelleEditor::layoutContent()
+{
+    content.getSizeButton().setBounds(content.base().removeFromBottom(22).reduced(16, 2).removeFromRight(190).removeFromLeft(54));
+    auto content = this->content.base().reduced(22, 18);
     content.removeFromBottom(8);
     topbarRect = content.removeFromTop(54);
     content.removeFromTop(8);
-    headerLogoArea = topbarRect.reduced(10, 8);
+    {
+        auto hdr = topbarRect.reduced(10, 8);
+        presetBar->setBounds(hdr.removeFromRight(juce::jmin(280, hdr.getWidth() / 3)).reduced(0, 6));
+        hdr.removeFromRight(12);
+        headerLogoArea = hdr;
+    }
     meterRect = content.removeFromRight(90);
     content.removeFromRight(8);
     roomRect = content.removeFromTop(content.getHeight() / 2 - 4);
@@ -96,9 +117,9 @@ void DecimulFuelleEditor::resized()
     meterR.setBounds(m);
 }
 
-void DecimulFuelleEditor::paint(juce::Graphics& g)
+void DecimulFuelleEditor::paintContent(juce::Graphics& g)
 {
-    auto full = getLocalBounds().toFloat();
+    auto full = this->content.base().toFloat();
     DecimuChrome::paintChassisBackground(g, full, 14.0f);
     DecimuChrome::paintRackHandles(g, full);
     DecimuChrome::paintCornerScrews(g, full, 12.0f);
@@ -122,6 +143,12 @@ void DecimulFuelleEditor::paint(juce::Graphics& g)
     g.setColour(DecimuColours::accentPrimary);
     g.setFont(lookAndFeel.monoFont(22.0f));
     g.drawText("FUELLE", logo, juce::Justification::centredLeft);
+    {
+        const int nameW = juce::GlyphArrangement::getStringWidthInt(lookAndFeel.monoFont(22.0f), "FUELLE");
+        g.setColour(DecimuColours::textMuted);
+        g.setFont(lookAndFeel.monoFont(15.0f));
+        g.drawText("0.2", logo.withTrimmedLeft(nameW + 10), juce::Justification::centredLeft);
+    }
     g.setColour(DecimuColours::textMuted);
     g.setFont(lookAndFeel.monoFont(15.0f));
     g.drawText("DUCKING REVERB", logo, juce::Justification::centredRight);
@@ -143,7 +170,7 @@ void DecimulFuelleEditor::paint(juce::Graphics& g)
     g.setColour(DecimuColours::textMuted);
     g.setFont(lookAndFeel.monoFont(13.0f));
     g.drawText("L    R", meterRect.reduced(10).removeFromBottom(16), juce::Justification::centred);
-    auto footer = getLocalBounds().removeFromBottom(22).reduced(16, 3);
+    auto footer = this->content.base().removeFromBottom(22).reduced(16, 3);
     g.drawText("DECIMULABS - FUELLE - GPLv3", footer, juce::Justification::centredLeft);
     g.drawText("decimulabs.com", footer, juce::Justification::centredRight);
 }
@@ -158,6 +185,6 @@ void DecimulFuelleEditor::timerCallback()
     if (std::abs(d - shownDuck) > 0.003f)
     {
         shownDuck = d;
-        repaint(duckRect);
+        content.repaint(duckRect);
     }
 }

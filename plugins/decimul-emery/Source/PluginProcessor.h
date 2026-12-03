@@ -24,6 +24,7 @@ namespace ParamIDs
 
     static const juce::String outputTrim = "outputTrim";
     static const juce::String bypass     = "bypass";
+    static const juce::String autoLevel  = "autoLevel";   // v0.2
 }
 
 /**

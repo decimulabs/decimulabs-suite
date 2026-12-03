@@ -1,6 +1,8 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include <DecimuScaledContent.h>
+#include <DecimuPresetBar.h>
 #include "SpectrumView.h"
 #include <DecimuLookAndFeel.h>
 #include <DecimuChrome.h>
@@ -23,8 +25,9 @@ public:
     explicit DecimulSarroEditor(DecimulSarroProcessor&);
     ~DecimulSarroEditor() override;
 
-    void paint(juce::Graphics&) override;
+    void paint(juce::Graphics& g) override { g.fillAll(DecimuColours::background); }
     void resized() override;
+    void pumpNow() { timerCallback(); }
 
 private:
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
@@ -52,6 +55,8 @@ private:
     Knob depthKnob, sharpnessKnob, sensitivityKnob, attackKnob, releaseKnob, lowKnob, highKnob, linkKnob, mixKnob;
     DecimuPillButton deltaPill { "DELTA" };
     std::unique_ptr<ButtonAttachment> deltaAttach;
+    DecimuPillButton tonalPill { "TONAL" };
+    std::unique_ptr<ButtonAttachment> tonalAttach;
     juce::Label outputLabel, latencyLabel;
 
     juce::Slider trimSlider;
@@ -63,6 +68,12 @@ private:
     std::unique_ptr<ButtonAttachment> bypassAttach;
 
     DecimuTooltips tips { *this };
+
+    // pulida v0.2: todo se dibuja dentro de `content` al tamaño de diseño y se escala (75-150 %)
+    void paintContent(juce::Graphics& g);
+    void layoutContent();
+    DecimuScaledContent content { 1100, 640 };
+    std::unique_ptr<DecimuPresetBar> presetBar;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DecimulSarroEditor)
 };

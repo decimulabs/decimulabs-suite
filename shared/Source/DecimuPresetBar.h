@@ -11,6 +11,11 @@
     Los que no figuran vuelven a su valor de fábrica. */
 struct DecimuPreset
 {
+    // El nombre se decodifica como UTF-8: con un literal "..." común JUCE lo leería como Latin-1 y las
+    // tildes saldrían rotas ("Voz Ã­ntima").
+    DecimuPreset(const char* utf8Name, std::vector<std::pair<juce::String, float>> v)
+        : name(juce::CharPointer_UTF8(utf8Name)), values(std::move(v)) {}
+
     juce::String name;
     std::vector<std::pair<juce::String, float>> values;
 };

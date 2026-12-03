@@ -16,6 +16,7 @@ namespace ParamIDs
     static const juce::String ride       = "ride";        // dB: el "fader" (lo escribe el plugin en AUTO)
     static const juce::String autoMode   = "auto";        // AUTO: calcula y mueve RIDE; apagado: RIDE manual/automatización
     static const juce::String outputTrim = "outputTrim";  // dB
+    static const juce::String lookahead  = "lookahead";   // v0.2: anticipación de 30 ms (suma latencia)
     static const juce::String bypass     = "bypass";
 }
 
@@ -74,9 +75,18 @@ public:
 
     /** Publica el RIDE calculado como parámetro (lo hace el timer; público para los tests). */
     void publishRide();
+    /** Para los tests: corre ya lo que hace el timer (RIDE y latencia). */
+    void syncNow() { timerCallback(); }
 
 private:
-    void timerCallback() override { publishRide(); }
+    void timerCallback() override
+    {
+        publishRide();
+        // la latencia se informa desde el hilo de mensajes (cambia con LOOKAHEAD)
+        const int lat = apvts.getRawParameterValue(ParamIDs::lookahead)->load() > 0.5f ? (int) std::lround(trowel::Rider::lookaheadMs * 0.001 * getSampleRate()) : 0;
+        if (lat != getLatencySamples())
+            setLatencySamples(lat);
+    }
     trowel::Params readParams() const;
 
     static constexpr int frameChunk = 128;

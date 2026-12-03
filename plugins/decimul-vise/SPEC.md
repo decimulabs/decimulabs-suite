@@ -51,3 +51,9 @@ parámetros extremos y cambiando; ~118x tiempo real.
 - Sin probar por oído ni en un DAW por mí. No imita ningún compresor concreto (sin saturación ni "color").
 - Sin sidechain externo ni modo mid/side.
 - Sin look-ahead (se evita agregar latencia): el ataque más rápido es 0.1 ms.
+
+## v0.2 — pulida (1/12/2026)
+
+- **Presets de fábrica con A/B** (`Source/Presets.h`, `shared/Source/DecimuPresetBar.h`).
+- **Ventana escalable** de 75 a 150 % con botón de tamaño (`shared/Source/DecimuScaledContent.h`): letras, perillas y medidores escalan juntos.
+- Medidores con marca de pico y LED de clip; versión al lado del nombre en el encabezado.

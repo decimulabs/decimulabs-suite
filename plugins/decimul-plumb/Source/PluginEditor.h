@@ -1,6 +1,8 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include <DecimuScaledContent.h>
+#include <DecimuPresetBar.h>
 #include "MeterViews.h"
 #include <DecimuLookAndFeel.h>
 #include <DecimuChrome.h>
@@ -21,7 +23,7 @@ public:
     explicit DecimulPlumbEditor(DecimulPlumbProcessor&);
     ~DecimulPlumbEditor() override;
 
-    void paint(juce::Graphics&) override;
+    void paint(juce::Graphics& g) override { g.fillAll(DecimuColours::background); }
     void resized() override;
 
     /** Para las capturas: procesa lo pendiente de una vez. */
@@ -51,6 +53,11 @@ private:
     std::vector<float> scratchL = std::vector<float>(8192), scratchR = std::vector<float>(8192);
 
     DecimuTooltips tips { *this };
+
+    // pulida v0.2: todo se dibuja dentro de `content` al tamaño de diseño y se escala (75-150 %)
+    void paintContent(juce::Graphics& g);
+    void layoutContent();
+    DecimuScaledContent content { 1200, 700 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DecimulPlumbEditor)
 };

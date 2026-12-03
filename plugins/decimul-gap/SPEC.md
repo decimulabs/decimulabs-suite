@@ -113,3 +113,9 @@ plugins/decimul-gap/build/GapEngineTest_artefacts/Release/GapEngineTest.exe
 # captura de la UI sin DAW
 GapEngineTest.exe --screenshot ruta.png
 ```
+
+## v0.2 — pulida (1/12/2026)
+
+- **Presets de fábrica con A/B** (`Source/Presets.h`, `shared/Source/DecimuPresetBar.h`).
+- **Ventana escalable** de 75 a 150 % con botón de tamaño (`shared/Source/DecimuScaledContent.h`): letras, perillas y medidores escalan juntos.
+- Medidores con marca de pico y LED de clip; versión al lado del nombre en el encabezado.

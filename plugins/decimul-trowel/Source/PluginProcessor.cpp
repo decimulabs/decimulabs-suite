@@ -47,6 +47,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DecimulTrowelProcessor::crea
     params.push_back(std::make_unique<AudioParameterBool>(pid(ParamIDs::autoMode), "Auto", true));
     flt(ParamIDs::outputTrim, "Output", -12.0f, 12.0f, 0.0f, "dB", 0.1f);
     params.push_back(std::make_unique<AudioParameterBool>(pid(ParamIDs::bypass), "Bypass", false));
+    params.push_back(std::make_unique<AudioParameterBool>(pid(ParamIDs::lookahead), "Lookahead", false));
 
     return { params.begin(), params.end() };
 }
@@ -121,6 +122,7 @@ void DecimulTrowelProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     rider.setParams(readParams());
     const bool autoOn = get(ParamIDs::autoMode) > 0.5f;
     rider.setManualRide(get(ParamIDs::ride), !autoOn);
+    rider.setLookahead(get(ParamIDs::lookahead) > 0.5f);
     smOutput.setTargetValue(juce::Decibels::decibelsToGain(get(ParamIDs::outputTrim)));
     smBypass.setTargetValue(get(ParamIDs::bypass) > 0.5f ? 1.0f : 0.0f);
 
@@ -132,12 +134,10 @@ void DecimulTrowelProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     for (int start = 0; start < n; start += frameChunk)
     {
         const int len = std::min(frameChunk, n - start);
-        std::copy(L + start, L + start + len, dryL);
-        if (R != nullptr)
-            std::copy(R + start, R + start + len, dryR);
-
+        // la seca sale del rider con el mismo retraso que la procesada (LOOKAHEAD): bypass alineado
         rider.process(L + start, R != nullptr ? R + start : nullptr,
-                      scL != nullptr ? scL + start : nullptr, scR != nullptr ? scR + start : nullptr, len);
+                      scL != nullptr ? scL + start : nullptr, scR != nullptr ? scR + start : nullptr, len,
+                      dryL, R != nullptr ? dryR : nullptr);
 
         for (int i = 0; i < len; ++i)
         {

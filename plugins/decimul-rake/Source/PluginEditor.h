@@ -1,6 +1,8 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include <DecimuScaledContent.h>
+#include <DecimuPresetBar.h>
 #include <DecimuLookAndFeel.h>
 #include <DecimuChrome.h>
 #include <DecimuLadderMeter.h>
@@ -30,8 +32,9 @@ class DecimulRakeEditor : public juce::AudioProcessorEditor, private juce::Timer
 public:
     explicit DecimulRakeEditor(DecimulRakeProcessor&);
     ~DecimulRakeEditor() override;
-    void paint(juce::Graphics&) override;
+    void paint(juce::Graphics& g) override { g.fillAll(DecimuColours::background); }
     void resized() override;
+    void pumpNow() { timerCallback(); }
 
 private:
     struct Knob
@@ -55,6 +58,12 @@ private:
     juce::ComboBox chord;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> chordAttach;
     DecimuLadderMeter meterL, meterR;
+
+    // pulida v0.2: todo se dibuja dentro de `content` al tamaño de diseño y se escala (75-150 %)
+    void paintContent(juce::Graphics& g);
+    void layoutContent();
+    DecimuScaledContent content { 980, 600 };
+    std::unique_ptr<DecimuPresetBar> presetBar;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DecimulRakeEditor)
 };

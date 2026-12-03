@@ -51,3 +51,9 @@ armónicos, actividad y espectro para la UI, mono, bloques raros, estado, UI).
 - Sin probar por oído ni en un DAW por mí.
 - AUTO GAIN es aproximado (depende del material).
 - CLIP a drive máximo con agudos muy fuertes todavía deja algo de aliasing (-55 dB en la prueba más dura).
+
+## v0.2 — pulida (1/12/2026)
+
+- **Presets de fábrica con A/B** (`Source/Presets.h`, `shared/Source/DecimuPresetBar.h`).
+- **Ventana escalable** de 75 a 150 % con botón de tamaño (`shared/Source/DecimuScaledContent.h`): letras, perillas y medidores escalan juntos.
+- Medidores con marca de pico y LED de clip; versión al lado del nombre en el encabezado.

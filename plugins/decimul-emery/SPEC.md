@@ -45,3 +45,10 @@ entrada ► [ SIBILANCIA ] ► [ GOLPES ] ► salida
 - Umbral absoluto en dBFS (no relativo al nivel de la voz): hay que ajustarlo a cada grabación.
 - Un golpe que saturó el micrófono no se arregla después.
 - Sin probar por oído ni en un DAW por mí.
+
+## v0.2 — pulida (1/12/2026)
+
+- **Presets de fábrica con A/B** (`Source/Presets.h`, `shared/Source/DecimuPresetBar.h`).
+- **Ventana escalable** de 75 a 150 % con botón de tamaño (`shared/Source/DecimuScaledContent.h`): letras, perillas y medidores escalan juntos.
+- Medidores con marca de pico y LED de clip; versión al lado del nombre en el encabezado.
+- **AUTO LEVEL** (de fábrica prendido): mide el nivel promedio de la voz (~1.5 s, solo mientras suena) y corre los detectores como si la voz estuviera en -18 dBFS, así los umbrales valen igual con cualquier nivel de grabación. Apagado, los umbrales son absolutos como en la v0.1 (las pruebas de la v0.1 corren así).

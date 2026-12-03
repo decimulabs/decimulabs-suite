@@ -34,6 +34,7 @@ struct Params
     float trimDb = 0.0f;           // salida
     bool delta = false;            // oír solo lo que se está quitando
     bool bypass = false;           // sale la original (con el mismo retardo)
+    bool tonal = true;             // v0.2: protege la nota y sus armónicos cuando la señal es afinada
 };
 
 /** FFT compleja de potencias de 2 (iterativa, in situ). */
@@ -130,7 +131,7 @@ public:
             powSm[c].assign((size_t) K, 0.0f);
         }
         zr.assign((size_t) N, 0.0f); zi.assign((size_t) N, 0.0f);
-        for (auto* v : { &dbL, &dbR, &redL, &redR, &tmp, &weight, &cs })
+        for (auto* v : { &dbL, &dbR, &redL, &redR, &tmp, &weight, &cs, &tonalMask, &logPow })
             v->assign((size_t) K + 2, 0.0f);
         reL.assign((size_t) K, 0.0f); imL.assign((size_t) K, 0.0f); reR.assign((size_t) K, 0.0f); imR.assign((size_t) K, 0.0f);
 
@@ -260,6 +261,7 @@ private:
             dbR[(size_t) k] = 10.0f * std::log10(powSm[1][(size_t) k] + 1.0e-12f) - calibration;
         }
 
+        updateTonalMask();
         computeReduction(dbL, redL, state[0]);
         computeReduction(dbR, redR, state[1]);
 
@@ -321,7 +323,7 @@ private:
             const int hi = std::min(K - 1, std::max(k + 1, (int) std::ceil((float) k * f)));
             const float floorDb = (cs[(size_t) hi + 1] - cs[(size_t) lo]) / (float) (hi - lo + 1);
             const float excess = db[(size_t) k] - floorDb - threshold;
-            tmp[(size_t) k] = std::min(24.0f, std::max(0.0f, excess) * amount) * weight[(size_t) k];
+            tmp[(size_t) k] = std::min(24.0f, std::max(0.0f, excess) * amount) * weight[(size_t) k] * (1.0f - 0.85f * tonalMask[(size_t) k]);
         }
         // suavizado entre bins vecinos (dos pasadas de [1 2 1] / 4) sin perder la profundidad de los picos
         for (int pass = 0; pass < 2; ++pass)
@@ -343,6 +345,74 @@ private:
         }
     }
 
+    /** v0.2: si la señal es afinada (una voz, un instrumento), encuentra la fundamental sumando armónicos
+        sobre el espectro y marca los bins de la nota y su serie: ahí la reducción baja un 85 %. Así se
+        siguen tratando los rings y la aspereza que NO son armónicos, sin comerse la fundamental. */
+    void updateTonalMask()
+    {
+        std::fill(tonalMask.begin(), tonalMask.end(), 0.0f);
+        lastF0 = 0.0f;
+        if (!params.tonal)
+            return;
+        const float binHz = (float) sr / (float) N;
+        for (int k = 0; k < K; ++k)
+            logPow[(size_t) k] = std::log10(powSm[0][(size_t) k] + powSm[1][(size_t) k] + 1.0e-12f);
+        auto at = [&](float bin)
+        {
+            const int i = (int) bin;
+            if (i < 1 || i >= K - 1) return -12.0f;
+            const float t = bin - (float) i;
+            return logPow[(size_t) i] + t * (logPow[(size_t) i + 1] - logPow[(size_t) i]);
+        };
+        // candidato: el f0 cuya serie de armónicos suma más (en log), de 70 a 800 Hz
+        float bestScore = -1.0e9f, bestF0 = 0.0f;
+        for (float f0 = 70.0f; f0 < 800.0f; f0 *= 1.004f)
+        {
+            float s = 0.0f;
+            int nh = 0;
+            for (int h = 1; h <= 8 && h * f0 < (float) sr * 0.45f; ++h, ++nh)
+                s += at(h * f0 / binHz);
+            s /= (float) std::max(1, nh);
+            if (s > bestScore) { bestScore = s; bestF0 = f0; }
+        }
+        // ¿es afinada? energía cerca de los armónicos contra el total hasta el 12º armónico
+        double harm = 0.0, total = 0.0;
+        const int kMax = std::min(K - 1, (int) (bestF0 * 12.5f / binHz));
+        for (int k = 1; k <= kMax; ++k)
+        {
+            const double p = powSm[0][(size_t) k] + powSm[1][(size_t) k];
+            total += p;
+            const float fk = (float) k * binHz, h = std::round(fk / bestF0);
+            if (h >= 1.0f && std::abs(fk - h * bestF0) <= std::max(1.5f * binHz, 0.012f * h * bestF0))
+                harm += p;
+        }
+        if (total <= 0.0 || harm / total < 0.6)
+            return;
+        // y que haya serie de verdad: al menos 3 de los primeros 6 armónicos sobresalen 9 dB del medio
+        // (un tono suelto, o un ring, no es "afinado" aunque caiga en un múltiplo de algo)
+        auto pw = [&](float fr) { const int i = std::clamp((int) std::lround(fr / binHz), 1, K - 2);
+                                   return std::max({ powSm[0][(size_t) i - 1] + powSm[1][(size_t) i - 1], powSm[0][(size_t) i] + powSm[1][(size_t) i],
+                                                     powSm[0][(size_t) i + 1] + powSm[1][(size_t) i + 1] }); };
+        int present = 0;
+        for (int h = 1; h <= 6; ++h)
+            if (pw(h * bestF0) > 8.0f * pw((h + 0.5f) * bestF0)) ++present;
+        if (present < 3)
+            return;
+        lastF0 = bestF0;
+        for (int h = 1; h * bestF0 < std::min(6000.0f, (float) sr * 0.45f); ++h)
+        {
+            const float fc = h * bestF0, half = std::max(1.5f * binHz, 0.012f * fc);
+            const int lo = std::max(0, (int) std::floor((fc - half) / binHz)), hi = std::min(K - 1, (int) std::ceil((fc + half) / binHz));
+            for (int k = lo; k <= hi; ++k)
+                tonalMask[(size_t) k] = 1.0f;
+        }
+    }
+
+public:
+    /** Fundamental detectada en el último cuadro (0 = no afinada o TONAL apagado). Para tests y la UI. */
+    float detectedF0() const { return lastF0; }
+
+private:
     void updateDisplay()
     {
         for (int d = 0; d < kDisplay; ++d)
@@ -366,7 +436,8 @@ private:
     float norm = 0.5f;
     std::vector<float> inRing[2], outRing[2], dryRing[2], state[2], powSm[2];
     float trimGain = 1.0f;
-    std::vector<float> zr, zi, reL, imL, reR, imR, dbL, dbR, redL, redR, tmp, weight, cs;
+    std::vector<float> zr, zi, reL, imL, reR, imR, dbL, dbR, redL, redR, tmp, weight, cs, tonalMask, logPow;
+    float lastF0 = 0.0f;
     int w = 0, count = 0;
     float attackCoef = 0.9f, releaseCoef = 0.99f, mixS = 1.0f, mixCoef = 0.001f;
     std::array<int, kDisplay> dispLo {}, dispHi {};

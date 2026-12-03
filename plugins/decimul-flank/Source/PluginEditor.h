@@ -1,6 +1,8 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include <DecimuScaledContent.h>
+#include <DecimuPresetBar.h>
 #include "StereoField.h"
 #include <DecimuLookAndFeel.h>
 #include <DecimuChrome.h>
@@ -24,8 +26,9 @@ public:
     explicit DecimulFlankEditor(DecimulFlankProcessor&);
     ~DecimulFlankEditor() override;
 
-    void paint(juce::Graphics&) override;
+    void paint(juce::Graphics& g) override { g.fillAll(DecimuColours::background); }
     void resized() override;
+    void pumpNow() { timerCallback(); }
 
 private:
     struct Knob
@@ -65,6 +68,12 @@ private:
 
     // Textos de ayuda al pasar el puntero (inglés por defecto, botón EN/ES abajo).
     DecimuTooltips tips { *this };
+
+    // pulida v0.2: todo se dibuja dentro de `content` al tamaño de diseño y se escala (75-150 %)
+    void paintContent(juce::Graphics& g);
+    void layoutContent();
+    DecimuScaledContent content { 1000, 560 };
+    std::unique_ptr<DecimuPresetBar> presetBar;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DecimulFlankEditor)
 };

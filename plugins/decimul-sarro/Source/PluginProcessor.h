@@ -19,6 +19,7 @@ namespace ParamIDs
     static const juce::String mix         = "mix";            // %
     static const juce::String trim        = "trim";           // dB
     static const juce::String delta       = "delta";
+    static const juce::String tonal       = "tonal";       // v0.2: protege la nota y sus armónicos
     static const juce::String bypass      = "bypass";
 }
 

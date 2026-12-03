@@ -1,6 +1,8 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include <DecimuScaledContent.h>
+#include <DecimuPresetBar.h>
 #include "GrView.h"
 #include <DecimuLookAndFeel.h>
 #include <DecimuChrome.h>
@@ -22,8 +24,9 @@ public:
     explicit DecimulViseEditor(DecimulViseProcessor&);
     ~DecimulViseEditor() override;
 
-    void paint(juce::Graphics&) override;
+    void paint(juce::Graphics& g) override { g.fillAll(DecimuColours::background); }
     void resized() override;
+    void pumpNow() { timerCallback(); }
 
 private:
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
@@ -64,6 +67,12 @@ private:
 
     // Textos de ayuda al pasar el puntero (inglés por defecto, botón EN/ES abajo).
     DecimuTooltips tips { *this };
+
+    // pulida v0.2: todo se dibuja dentro de `content` al tamaño de diseño y se escala (75-150 %)
+    void paintContent(juce::Graphics& g);
+    void layoutContent();
+    DecimuScaledContent content { 1160, 620 };
+    std::unique_ptr<DecimuPresetBar> presetBar;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DecimulViseEditor)
 };

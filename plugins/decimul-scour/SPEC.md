@@ -50,3 +50,9 @@ FLUX deriva solo si se pide; todo al máximo con parámetros cambiando a 44.1, 4
 - WOBBLE es un vibrato de verdad (cambia el tono) y su retardo medio crece con la profundidad (hasta ~20 ms con wow lento al máximo): con MIX bajo se oye como chorus.
 - El ruido es sintético (no son muestras grabadas).
 - Sin presets propios todavía (los guarda el DAW).
+
+## v0.2 — pulida (1/12/2026)
+
+- **Presets de fábrica con A/B** (`Source/Presets.h`, `shared/Source/DecimuPresetBar.h`).
+- **Ventana escalable** de 75 a 150 % con botón de tamaño (`shared/Source/DecimuScaledContent.h`): letras, perillas y medidores escalan juntos.
+- Medidores con marca de pico y LED de clip; versión al lado del nombre en el encabezado.

@@ -352,6 +352,54 @@ int main()
         check(20.0 / secs > 15.0, "Velocidad: más de 15 veces tiempo real", num(20.0 / secs, 0) + "x");
     }
 
+    // ---- v0.2: TONAL protege la nota y sus armónicos, pero sigue bajando un ring que no es armónico ----
+    {
+        std::vector<float> in((size_t) n);
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = (double) i / sr;
+            double s = 0.0;
+            for (int h = 1; h <= 14; ++h) s += std::sin(2.0 * 3.14159265358979 * 180.0 * h * t) * 0.09 / h;
+            s += 0.06 * std::sin(2.0 * 3.14159265358979 * 3330.0 * t);   // ring entre el armónico 18 y el 19
+            in[(size_t) i] = (float) s;
+        }
+        auto bed = noise(n, 0.004f, 11);
+        in = sum(in, bed);
+        Params p;
+        p.depth = 100.0f; p.sharpness = 70.0f; p.sensitivity = 70.0f;
+        auto measure = [&](bool tonal, double& fund, double& ring, float& f0)
+        {
+            p.tonal = tonal;
+            ResonanceSuppressor e;
+            e.prepare(sr);
+            e.setParams(p);
+            auto ol = in, orr = in;
+            for (size_t s = 0; s < ol.size(); s += 480)
+                e.process(ol.data() + s, orr.data() + s, (int) std::min<size_t>(480, ol.size() - s));
+            f0 = e.detectedF0();
+            fund = dbOf(toneAmp(ol, 180.0, from + lat, to) / toneAmp(in, 180.0, from, to - lat));
+            ring = dbOf(toneAmp(ol, 3330.0, from + lat, to) / toneAmp(in, 3330.0, from, to - lat));
+        };
+        double fOn, rOn, fOff, rOff;
+        float f0;
+        measure(false, fOff, rOff, f0);
+        measure(true, fOn, rOn, f0);
+        check(std::abs(f0 - 180.0f) < 4.0f, "TONAL: encuentra la nota de una voz (180 Hz)", num(f0, 1) + " Hz");
+        check(std::abs(fOn) < 0.8 && rOn < -8.0, "TONAL: la fundamental queda intacta y el ring de 3.3 kHz se sigue bajando",
+              "fundamental " + num(fOn, 2) + " dB (sin TONAL " + num(fOff, 2) + "), ring " + num(rOn, 1) + " dB");
+        // y el pico de 3 kHz sobre ruido (no afinado) se sigue tratando igual con TONAL prendido
+        auto bed2 = noise(n, 0.08f, 3);
+        auto in2 = sum(bed2, tone(n, 3000.0, -16.0f));
+        Params q;
+        q.depth = 100.0f;
+        ResonanceSuppressor e2;
+        e2.prepare(sr);
+        e2.setParams(q);
+        auto o2 = in2, o2r = in2;
+        for (size_t s = 0; s < o2.size(); s += 480) e2.process(o2.data() + s, o2r.data() + s, (int) std::min<size_t>(480, o2.size() - s));
+        check(e2.detectedF0() == 0.0f, "TONAL: un tono suelto sobre ruido no cuenta como afinado");
+    }
+
     std::cout << (failures == 0 ? "\nTODO OK" : "\nHAY FALLAS: " + std::to_string(failures)) << std::endl;
     return failures == 0 ? 0 : 1;
 }

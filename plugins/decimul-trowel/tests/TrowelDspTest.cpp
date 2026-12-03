@@ -167,6 +167,45 @@ int main()
         check(overMs < 150.0, "Frase fuerte después de una baja: el arranque pasa la meta +4 dB menos de 150 ms", num(overMs, 0) + " ms");
     }
 
+    // ---- v0.2 LOOKAHEAD: el arranque de la frase fuerte casi no se pasa, y la salida es la entrada retrasada 10 ms ----
+    {
+        Params p = base;
+        p.rangeDb = 9.0f;
+        std::vector<float> in((size_t) secs(6.0), 0.0f);
+        voice(in, 0, secs(3.0), -34.0);
+        voice(in, secs(3.3), secs(2.7), -12.0);
+        Rider r;
+        r.setParams(p);
+        r.prepare(sr);
+        r.setLookahead(true);
+        auto o = in;
+        for (size_t st = 0; st < o.size(); st += 256)
+            r.process(o.data() + st, nullptr, nullptr, nullptr, (int) std::min<size_t>(256, o.size() - st));
+        const int lat = r.latencySamples();
+        // se mide alineado: la salida está retrasada `lat`
+        std::vector<float> al(o.begin() + lat, o.end());
+        int over = 0;
+        const int win = secs(0.02);
+        for (int st = secs(3.3); st + win < secs(4.3); st += win)
+            if (levelOf(al, st, st + win) > p.targetDb + 4.0) over += win;
+        const double overMs = 1000.0 * over / sr;
+        check(lat == secs(0.03) && overMs < 60.0, "LOOKAHEAD: la frase fuerte después de una baja pasa la meta +4 dB menos de 60 ms (sin: ~100 ms)",
+              num(overMs, 0) + " ms, latencia " + std::to_string(lat) + " muestras");
+
+        Rider m;
+        m.setParams(base);
+        m.prepare(sr);
+        m.setLookahead(true);
+        m.setManualRide(0.0, true);
+        std::vector<float> t((size_t) secs(0.5));
+        for (size_t i = 0; i < t.size(); ++i) t[i] = (float) std::sin(i * 0.05);
+        auto t0 = t;
+        m.process(t.data(), nullptr, nullptr, nullptr, (int) t.size());
+        double d = 0.0;
+        for (size_t i = (size_t) secs(0.03); i < t.size(); ++i) d = std::max(d, (double) std::abs(t[i] - t0[i - (size_t) secs(0.03)]));
+        check(d < 1e-6, "LOOKAHEAD con ganancia 0 dB: sale la entrada exacta, retrasada 30 ms", num(d, 8));
+    }
+
     // ---- SPEED: rápido llega antes que lento ----
     {
         std::vector<float> in((size_t) secs(4.0), 0.0f);

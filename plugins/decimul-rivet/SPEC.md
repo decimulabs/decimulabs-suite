@@ -50,3 +50,9 @@ salida estéreo, bloques raros, estado, UI en tres tamaños.
 - Sin probar por oído ni en un DAW por mí.
 - El resorte es el más pesado (~4 % de un núcleo por instancia).
 - No modela el "crash" mecánico de un resorte real más allá del SHAKE ni la saturación de los transductores.
+
+## v0.2 — pulida (1/12/2026)
+
+- **Presets de fábrica con A/B** (`Source/Presets.h`, `shared/Source/DecimuPresetBar.h`).
+- **Ventana escalable** de 75 a 150 % con botón de tamaño (`shared/Source/DecimuScaledContent.h`): letras, perillas y medidores escalan juntos.
+- Medidores con marca de pico y LED de clip; versión al lado del nombre en el encabezado.

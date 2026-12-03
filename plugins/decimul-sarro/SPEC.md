@@ -54,3 +54,10 @@ y está calibrada en dBFS; 44.1, 48 y 96 kHz con parámetros extremos y cambiand
   los armónicos fuertes. Usá DEPTH moderado, SENSITIVITY baja y mirá DELTA.
 - Tiene latencia (se informa al DAW): no sirve para tocar en vivo a través de él.
 - Sin sidechain ni modo mid/side; la zona de trabajo se elige con las perillas, no arrastrando en la pantalla.
+
+## v0.2 — pulida (1/12/2026)
+
+- **Presets de fábrica con A/B** (`Source/Presets.h`, `shared/Source/DecimuPresetBar.h`).
+- **Ventana escalable** de 75 a 150 % con botón de tamaño (`shared/Source/DecimuScaledContent.h`): letras, perillas y medidores escalan juntos.
+- Medidores con marca de pico y LED de clip; versión al lado del nombre en el encabezado.
+- **TONAL** (de fábrica prendido): en cada cuadro busca la nota (suma de armónicos de 70 a 800 Hz sobre el espectro) y, si la señal es afinada (60 % de la energía en la serie y al menos 3 de los primeros 6 armónicos que sobresalen 9 dB), baja un 85 % la reducción en la nota y sus armónicos. Medido: en una voz de 180 Hz a DEPTH 100 la fundamental baja 0.3 dB (antes 2.0) y el ring de 3.3 kHz sigue bajando 15 dB; un tono suelto sobre ruido no cuenta como afinado. Apagalo en batería o material ruidoso.

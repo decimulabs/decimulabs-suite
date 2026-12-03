@@ -41,6 +41,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DecimulSarroProcessor::creat
     flt(ParamIDs::mix, "Mix", 0.0f, 100.0f, 100.0f, "%", 1.0f);
     flt(ParamIDs::trim, "Trim", -24.0f, 12.0f, 0.0f, "dB", 0.1f);
     params.push_back(std::make_unique<AudioParameterBool>(pid(ParamIDs::delta), "Delta", false));
+    params.push_back(std::make_unique<AudioParameterBool>(pid(ParamIDs::tonal), "Tonal", true));
     params.push_back(std::make_unique<AudioParameterBool>(pid(ParamIDs::bypass), "Bypass", false));
 
     return { params.begin(), params.end() };
@@ -68,6 +69,7 @@ sarro::Params DecimulSarroProcessor::readParams() const
     p.mix = get(ParamIDs::mix);
     p.trimDb = get(ParamIDs::trim);
     p.delta = get(ParamIDs::delta) > 0.5f;
+    p.tonal = get(ParamIDs::tonal) > 0.5f;
     p.bypass = get(ParamIDs::bypass) > 0.5f;
     return p;
 }

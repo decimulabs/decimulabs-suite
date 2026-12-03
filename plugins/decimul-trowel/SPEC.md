@@ -64,3 +64,10 @@ bypass, sidechain por el bus, mono, bloques raros, estado, UI).
   Latch y Touch.
 - No distingue voz de otros sonidos: si la pista tiene mucho sangrado, FLOOR tiene que estar más alto.
 - Sin lookahead: ante un grito repentino reacciona con el tiempo de SPEED (para los picos, un compresor o limitador después).
+
+## v0.2 — pulida (1/12/2026)
+
+- **Presets de fábrica con A/B** (`Source/Presets.h`, `shared/Source/DecimuPresetBar.h`).
+- **Ventana escalable** de 75 a 150 % con botón de tamaño (`shared/Source/DecimuScaledContent.h`): letras, perillas y medidores escalan juntos.
+- Medidores con marca de pico y LED de clip; versión al lado del nombre en el encabezado.
+- **LOOKAHEAD** (opcional): el detector escucha 30 ms antes de que salga el audio (30 ms de latencia, informada al DAW) y, con anticipación, el fader baja más rápido cuando está muy arriba. Medido: frase fuerte después de una baja, el arranque pasa la meta +4 dB 40 ms (sin LOOKAHEAD 80 ms; en la v0.1 eran 100 ms: el arranque de frase ahora sigue al nivel rápido en 10 ms).

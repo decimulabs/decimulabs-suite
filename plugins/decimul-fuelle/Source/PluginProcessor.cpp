@@ -35,7 +35,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DecimulFuelleProcessor::crea
                                                       AudioParameterFloatAttributes().withLabel("dB")));
     p.push_back(std::make_unique<AudioParameterFloat>(pid(ParamIDs::release), "Release", NormalisableRange<float>(20.0f, 3000.0f, 1.0f, 0.4f), 400.0f,
                                                       AudioParameterFloatAttributes().withLabel("ms")));
-    pct(ParamIDs::mix, "Mix", 30.0f);
+    pct(ParamIDs::mix, "Mix", 55.0f);   // v0.2: con la curva nueva, 55 % suena como el 30 % de antes
     return { p.begin(), p.end() };
 }
 
@@ -55,7 +55,7 @@ void DecimulFuelleProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     p.duck = get(ParamIDs::duck) * 0.01f;
     p.thresholdDb = get(ParamIDs::threshold);
     p.releaseMs = get(ParamIDs::release);
-    p.mix = get(ParamIDs::mix) * 0.01f;
+    { const float m = get(ParamIDs::mix) * 0.01f; p.mix = m * m; }   // v0.2: curva cuadrática (antes lineal, el efecto entraba de golpe)
     engine.process(buffer.getWritePointer(0), buffer.getWritePointer(1), n, p);
     duckGain.store(engine.duckGain());
     peakL.store(juce::Decibels::gainToDecibels(buffer.getMagnitude(0, 0, n), -100.0f));

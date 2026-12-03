@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
+#include "Presets.h"
 
 void DecimulFlankEditor::setParam(const juce::String& id, float plainValue)
 {
@@ -122,9 +123,19 @@ DecimulFlankEditor::DecimulFlankEditor(DecimulFlankProcessor& p)
     tips.add(bypassButton, "Bypass: the audio passes through untouched (the dot goes grey).",
              "Bypass: el audio pasa sin tocarse (el punto se pone gris).");
 
+    // pulida v0.2: presets de fábrica con A/B
+    presetBar = std::make_unique<DecimuPresetBar>(processorRef.apvts, factoryPresets());
+    addAndMakeVisible(*presetBar);
+    tips.add(presetBar->getBox(), "Factory presets: a starting point. Then adjust to taste.", "Presets de fábrica: un punto de partida. Después ajustá a gusto.");
+    tips.add(presetBar->getSlotButton(0), "A/B: two settings to compare. Switching saves the current one and loads the other (the first time B starts as a copy of A).",
+             "A/B: dos ajustes para comparar. Al cambiar se guarda el actual y se carga el otro (la primera vez B arranca como copia de A).");
+    tips.add(presetBar->getSlotButton(1), "A/B: two settings to compare.", "A/B: dos ajustes para comparar.");
+    // pulida v0.2: ventana escalable de 75 a 150 %
+    content.adoptChildrenOf(*this, [this](juce::Graphics& g) { paintContent(g); });
+    tips.add(content.getSizeButton(), "Window size: 75, 100, 125 or 150 %. You can also drag the corner.",
+             "Tamaño de la ventana: 75, 100, 125 o 150 %. También se puede arrastrar la esquina.");
+    content.setupResizing(*this);
     setSize(1000, 560);
-    setResizable(true, true);
-    setResizeLimits(900, 520, 1700, 1000);
     startTimerHz(30);
 }
 
@@ -134,9 +145,9 @@ DecimulFlankEditor::~DecimulFlankEditor()
     setLookAndFeel(nullptr);
 }
 
-void DecimulFlankEditor::paint(juce::Graphics& g)
+void DecimulFlankEditor::paintContent(juce::Graphics& g)
 {
-    auto full = getLocalBounds().toFloat();
+    auto full = this->content.base().toFloat();
     DecimuChrome::paintChassisBackground(g, full, 14.0f);
     DecimuChrome::paintRackHandles(g, full);
     DecimuChrome::paintCornerScrews(g, full, 12.0f);
@@ -164,19 +175,32 @@ void DecimulFlankEditor::paint(juce::Graphics& g)
     g.setColour(DecimuColours::accentPrimary);
     g.setFont(lookAndFeel.monoFont(22.0f));
     g.drawText("FLANK", logoArea, juce::Justification::centredLeft);
+    {
+        const int nameW = juce::GlyphArrangement::getStringWidthInt(lookAndFeel.monoFont(22.0f), "FLANK");
+        g.setColour(DecimuColours::textMuted);
+        g.setFont(lookAndFeel.monoFont(15.0f));
+        g.drawText("0.2", logoArea.withTrimmedLeft(nameW + 10), juce::Justification::centredLeft);
+    }
 
     g.setColour(DecimuColours::textMuted);
     g.setFont(lookAndFeel.monoFont(13.0f));
-    auto footer = getLocalBounds().removeFromBottom(22).reduced(16, 3);
+    auto footer = this->content.base().removeFromBottom(22).reduced(16, 3);
     g.drawText("DECIMULABS - FLANK - GPLv3", footer, juce::Justification::centredLeft);
     g.drawText("decimulabs.com", footer, juce::Justification::centredRight);
 }
 
 void DecimulFlankEditor::resized()
 {
-    tips.layout(getLocalBounds());
+    content.fit(*this);
+    layoutContent();
+}
 
-    auto content = getLocalBounds().reduced(22, 18);
+void DecimulFlankEditor::layoutContent()
+{
+    content.getSizeButton().setBounds(content.base().removeFromBottom(22).reduced(16, 2).removeFromRight(190).removeFromLeft(54));
+    tips.layout(this->content.base());
+
+    auto content = this->content.base().reduced(22, 18);
     content.removeFromBottom(8);
 
     topbarRect = content.removeFromTop(54);
@@ -186,6 +210,8 @@ void DecimulFlankEditor::resized()
     bypassButton.setBounds(header.removeFromRight(110));
     vuArc.setBounds(header.removeFromRight(96).reduced(2));
     header.removeFromRight(10);
+    header.removeFromRight(14);
+    presetBar->setBounds(header.removeFromRight(juce::jmin(300, header.getWidth() / 2)).reduced(0, 6));
     headerLogoArea = header;
 
     constexpr int gap = 8;

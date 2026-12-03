@@ -65,9 +65,12 @@ DecimulPlumbEditor::DecimulPlumbEditor(DecimulPlumbProcessor& p)
              "Pico real (dBTP): el pico verdadero entre muestras, medido con sobremuestreo. La marca azul es el techo de la plataforma.");
     addAndMakeVisible(tips.getSwitch());
 
+    // pulida v0.2: ventana escalable de 75 a 150 %
+    content.adoptChildrenOf(*this, [this](juce::Graphics& g) { paintContent(g); });
+    tips.add(content.getSizeButton(), "Window size: 75, 100, 125 or 150 %. You can also drag the corner.",
+             "Tamaño de la ventana: 75, 100, 125 o 150 %. También se puede arrastrar la esquina.");
+    content.setupResizing(*this);
     setSize(1200, 700);
-    setResizable(true, true);
-    setResizeLimits(1000, 600, 1800, 1100);
     startTimerHz(30);
 }
 
@@ -77,9 +80,9 @@ DecimulPlumbEditor::~DecimulPlumbEditor()
     setLookAndFeel(nullptr);
 }
 
-void DecimulPlumbEditor::paint(juce::Graphics& g)
+void DecimulPlumbEditor::paintContent(juce::Graphics& g)
 {
-    auto full = getLocalBounds().toFloat();
+    auto full = this->content.base().toFloat();
     DecimuChrome::paintChassisBackground(g, full, 14.0f);
     DecimuChrome::paintRackHandles(g, full);
     DecimuChrome::paintCornerScrews(g, full, 12.0f);
@@ -105,12 +108,18 @@ void DecimulPlumbEditor::paint(juce::Graphics& g)
     g.setColour(DecimuColours::accentPrimary);
     g.setFont(lookAndFeel.monoFont(22.0f));
     g.drawText("PLUMB", logoArea, juce::Justification::centredLeft);
+    {
+        const int nameW = juce::GlyphArrangement::getStringWidthInt(lookAndFeel.monoFont(22.0f), "PLUMB");
+        g.setColour(DecimuColours::textMuted);
+        g.setFont(lookAndFeel.monoFont(15.0f));
+        g.drawText("0.2", logoArea.withTrimmedLeft(nameW + 10), juce::Justification::centredLeft);
+    }
 
     paintNumbers(g, numbersRect.reduced(16, 12));
 
     g.setColour(DecimuColours::textMuted);
     g.setFont(lookAndFeel.monoFont(13.0f));
-    auto footer = getLocalBounds().removeFromBottom(22).reduced(16, 3);
+    auto footer = this->content.base().removeFromBottom(22).reduced(16, 3);
     g.drawText("DECIMULABS - PLUMB - EBU R128 / ITU-R BS.1770 - GPLv3", footer, juce::Justification::centredLeft);
     g.drawText("decimulabs.com", footer, juce::Justification::centredRight);
 }
@@ -239,9 +248,16 @@ void DecimulPlumbEditor::paintNumbers(juce::Graphics& g, juce::Rectangle<int> ar
 
 void DecimulPlumbEditor::resized()
 {
-    tips.layout(getLocalBounds());
+    content.fit(*this);
+    layoutContent();
+}
 
-    auto content = getLocalBounds().reduced(22, 18);
+void DecimulPlumbEditor::layoutContent()
+{
+    content.getSizeButton().setBounds(content.base().removeFromBottom(22).reduced(16, 2).removeFromRight(190).removeFromLeft(54));
+    tips.layout(this->content.base());
+
+    auto content = this->content.base().reduced(22, 18);
     content.removeFromBottom(8);
 
     topbarRect = content.removeFromTop(54);
@@ -312,5 +328,5 @@ void DecimulPlumbEditor::timerCallback()
     spectrum.repaint();
     scope.repaint();
     tpBar.repaint();
-    repaint(numbersRect);
+    content.repaint(numbersRect);
 }

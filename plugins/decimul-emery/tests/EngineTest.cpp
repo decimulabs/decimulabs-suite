@@ -84,6 +84,8 @@ namespace
         auto p = std::make_unique<DecimulEmeryProcessor>();
         p->setRateAndBufferSizeDetails(rate, blockSize);
         p->prepareToPlay(rate, blockSize);
+        // las pruebas de la v0.1 miden con umbrales absolutos (dBFS): AUTO LEVEL apagado
+        setParam(*p, ParamIDs::autoLevel, 0.0f);
         return p;
     }
 
@@ -394,6 +396,41 @@ int main(int argc, char** argv)
         DecimulEmeryProcessor::Frame frames[512];
         const int got = p->readFrames(frames, 512);
         check(got > 100, "Procesador: entrega cuadros a la pantalla", juce::String(got) + " cuadros");
+    }
+
+    // ---- v0.2: AUTO LEVEL, la misma voz grabada baja o alta recibe el mismo de-essing ----
+    {
+        auto redFor = [&](float levelDb, bool autoLvl)
+        {
+            auto p = makeProcessor();
+            setParam(*p, ParamIDs::autoLevel, autoLvl ? 1.0f : 0.0f);
+            setParam(*p, ParamIDs::popOn, 0.0f);
+            const int m = (int) (sr * 4.0);
+            const double a = std::pow(10.0, levelDb / 20.0);
+            std::vector<float> l((size_t) m);
+            juce::Random rnd(5);
+            for (int i = 0; i < m; ++i)
+            {
+                const double t = i / sr, ph = std::fmod(t, 0.5);
+                double v = 0.0;
+                for (int h = 1; h <= 10; ++h) v += std::sin(2.0 * juce::MathConstants<double>::pi * 200.0 * h * t) / h;
+                v *= 0.5;
+                if (ph > 0.40) v += 1.2 * std::sin(2.0 * juce::MathConstants<double>::pi * 6500.0 * t) * (0.6 + 0.4 * rnd.nextFloat());   // la "s"
+                l[(size_t) i] = (float) (a * v);
+            }
+            auto r = l;
+            const auto in = l;
+            runStereo(*p, l, r);
+            // reducción en las "s" de los últimos 2 s
+            double si = 0.0, so = 0.0;
+            for (int i = (int) (sr * 2.0); i < m; ++i)
+                if (std::fmod(i / sr, 0.5) > 0.42) { si += (double) in[(size_t) i] * in[(size_t) i]; so += (double) l[(size_t) i] * l[(size_t) i]; }
+            return 10.0 * std::log10(so / si);
+        };
+        const double qa = redFor(-34.0f, true), ha = redFor(-10.0f, true);
+        const double qm = redFor(-34.0f, false), hm = redFor(-10.0f, false);
+        check(qa < -2.0 && std::abs(qa - ha) < 1.5, "v0.2 AUTO LEVEL: baja las 's' igual con la voz a -34 dBFS que a -10 dBFS",
+              juce::String(qa, 1) + " / " + juce::String(ha, 1) + " dB (sin AUTO LEVEL: " + juce::String(qm, 1) + " / " + juce::String(hm, 1) + " dB)");
     }
 
     std::cout << (failures == 0 ? "\nTODO OK" : (juce::String("\nHAY FALLAS: ") + juce::String(failures)).toRawUTF8()) << std::endl;

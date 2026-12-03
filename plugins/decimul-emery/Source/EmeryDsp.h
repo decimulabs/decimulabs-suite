@@ -148,11 +148,12 @@ struct Section
         return isPop ? f2.process(y, ch) : y;
     }
 
-    /** Sigue el pico de la banda (|b| del mayor canal) y actualiza la ganancia. */
-    void detect(float peak)
+    /** Sigue el pico de la banda (|b| del mayor canal) y actualiza la ganancia. offsetDb (v0.2, AUTO LEVEL):
+        corrimiento que lleva la voz a un nivel de referencia, así el umbral vale igual para cualquier grabación. */
+    void detect(float peak, float offsetDb = 0.0f)
     {
         env = std::max(std::abs(peak), (float) (envRel * env));   // pico con caída suave
-        envDb = gainToDb(env);
+        envDb = gainToDb(env) + offsetDb;
         const float target = on ? std::clamp(envDb - thresholdDb, 0.0f, maxReductionDb) : 0.0f;
         const float c = target > reductionDb ? (float) redAtk : (float) redRel;
         reductionDb = c * reductionDb + (1.0f - c) * target;
@@ -181,12 +182,25 @@ public:
     {
         ess.prepare(sampleRate, false);
         pop.prepare(sampleRate, true);
+        refCoef = (float) (1.0 - std::exp(-1.0 / (1.5 * sampleRate)));
+        detCoef = (float) (1.0 - std::exp(-1.0 / (0.02 * sampleRate)));
+        reset();
     }
 
-    void reset() { ess.reset(); pop.reset(); }
+    void reset() { ess.reset(); pop.reset(); refMs = 0.0f; detMs = 0.0f; primed = false; }
 
     Section ess, pop;
     bool listenEss = false, listenPop = false;
+
+    /** v0.2 AUTO LEVEL: mide el nivel promedio de la voz (~1.5 s, solo mientras suena) y corre los detectores
+        para que la voz quede en -18 dBFS de referencia: los umbrales valen igual si la pista se grabó baja o alta. */
+    bool autoLevel = false;   // el procesador lo prende (parámetro autoLevel, de fábrica prendido)
+    static constexpr float referenceDb = -18.0f;
+    float levelOffsetDb() const
+    {
+        if (!autoLevel || !primed) return 0.0f;
+        return std::clamp(referenceDb - 10.0f * std::log10(refMs + 1.0e-12f), -30.0f, 30.0f);
+    }
 
     /** Procesa en el lugar. R puede ser nullptr (mono). */
     void process(float* L, float* R, int n)
@@ -199,17 +213,26 @@ public:
             const float xl = L[i];
             const float xr = R != nullptr ? R[i] : 0.0f;
 
+            // nivel de referencia (AUTO LEVEL): solo se mueve mientras hay voz
+            detMs += detCoef * (std::max(xl * xl, xr * xr) - detMs);
+            if (detMs > 3.2e-6f)   // -55 dBFS
+            {
+                if (!primed) { refMs = detMs; primed = true; }
+                refMs += refCoef * (detMs - refMs);
+            }
+            const float offset = levelOffsetDb();
+
             // --- sibilancia ---
             const float bl = ess.band(xl, 0);
             const float br = R != nullptr ? ess.band(xr, 1) : 0.0f;
-            ess.detect(std::max(std::abs(bl), std::abs(br)));
+            ess.detect(std::max(std::abs(bl), std::abs(br)), offset);
             const float yl = ess.apply(xl, bl, 0);
             const float yr = R != nullptr ? ess.apply(xr, br, 1) : 0.0f;
 
             // --- golpes ---
             const float pl = pop.band(yl, 0);
             const float pr = R != nullptr ? pop.band(yr, 1) : 0.0f;
-            pop.detect(std::max(std::abs(pl), std::abs(pr)));
+            pop.detect(std::max(std::abs(pl), std::abs(pr)), offset);
             if ((i & 7) == 0) pop.updateShelf();
             const float zl = pop.apply(yl, pl, 0);
             const float zr = R != nullptr ? pop.apply(yr, pr, 1) : 0.0f;
@@ -229,5 +252,9 @@ public:
             }
         }
     }
+
+private:
+    float refCoef = 0.0f, detCoef = 0.0f, refMs = 0.0f, detMs = 0.0f;
+    bool primed = false;
 };
 } // namespace emery

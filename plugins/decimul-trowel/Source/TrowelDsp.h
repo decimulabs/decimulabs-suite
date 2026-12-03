@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace trowel
 {
@@ -85,7 +86,7 @@ namespace trowel
             kw[0].prepare(fs);
             kw[1].prepare(fs);
             coef = 1.0 - std::exp(-1.0 / (seconds * fs));
-            riseCoef = 1.0 - std::exp(-1.0 / (std::min(seconds, 0.03) * fs));
+            riseCoef = 1.0 - std::exp(-1.0 / (std::min(seconds, 0.01) * fs));
             fastCoef = 1.0 - std::exp(-1.0 / (0.015 * fs));
             pauseLen = (int) (0.10 * fs);    // 100 ms debajo de la compuerta = pausa entre frases
             onsetLen = (int) (0.08 * fs);    // los primeros 80 ms de una frase nueva
@@ -134,8 +135,16 @@ namespace trowel
             music.prepare(fs, 1.20);    // la música se mide más lento: interesa el promedio
             controlEvery = std::max(1, (int) std::lround(fs / 1000.0));   // la ganancia se recalcula cada 1 ms
             manualCoef = 1.0 - std::exp(-(double) controlEvery / (0.02 * fs));
+            lookSamples = (int) std::lround(lookaheadMs * 0.001 * fs);
+            for (auto& b : look) b.assign((size_t) lookSamples + 1, 0.0f);
             reset();
         }
+
+        /** v0.2: anticipación de 30 ms. El detector escucha la señal 30 ms antes de que salga, así el fader ya
+            bajó cuando llega una frase fuerte. Agrega esa latencia (el procesador se la informa al DAW). */
+        static constexpr double lookaheadMs = 30.0;
+        void setLookahead(bool on) { lookOn = on; }
+        int latencySamples() const { return lookOn ? lookSamples : 0; }
 
         void reset()
         {
@@ -147,12 +156,15 @@ namespace trowel
             active = false;
             gainLin = 1.0;
             gainStep = 0.0;
+            for (auto& b : look) std::fill(b.begin(), b.end(), 0.0f);
+            lookPos = 0;
         }
 
         void setParams(const Params& p) { params = p; }
 
-        /** Procesa en el lugar. scL/scR pueden ser nullptr (sin sidechain). */
-        void process(float* L, float* R, const float* scL, const float* scR, int n)
+        /** Procesa en el lugar. scL/scR pueden ser nullptr (sin sidechain). dryL/dryR (opcionales) reciben la
+            señal sin procesar con el mismo retraso que la salida (para el bypass y la mezcla alineados). */
+        void process(float* L, float* R, const float* scL, const float* scR, int n, float* dryL = nullptr, float* dryR = nullptr)
         {
             const bool stereo = R != nullptr;
             const bool scOn = params.useSidechain && scL != nullptr;
@@ -173,9 +185,22 @@ namespace trowel
                 }
 
                 gainLin += gainStep;
-                L[i] = (float) (l * gainLin);
+                double ol = l, orr = r;
+                if (lookOn && lookSamples > 0)
+                {
+                    const size_t sz = look[0].size();
+                    const size_t rd = (size_t) ((lookPos + 1) % (int) sz);
+                    look[0][(size_t) lookPos] = (float) l;
+                    look[1][(size_t) lookPos] = (float) r;
+                    ol = look[0][rd];
+                    orr = look[1][rd];
+                    lookPos = (int) rd;
+                }
+                if (dryL != nullptr) dryL[i] = (float) ol;
+                if (dryR != nullptr) dryR[i] = (float) orr;
+                L[i] = (float) (ol * gainLin);
                 if (stereo)
-                    R[i] = (float) (r * gainLin);
+                    R[i] = (float) (orr * gainLin);
             }
         }
 
@@ -222,7 +247,7 @@ namespace trowel
                 // baja 3 veces más rápido de lo que sube: si después de una frase baja llega una fuerte,
                 // el fader (que venía arriba) no deja pasar el arranque inflado
                 // (y si está más de 6 dB arriba de lo que corresponde, 8 veces más rápido)
-                const double fall = rideDb - desired > 6.0 ? 8.0 : 3.0;
+                const double fall = rideDb - desired > 6.0 ? (lookOn ? 25.0 : 8.0) : 3.0;   // con LOOKAHEAD la bajada ocurre antes de que llegue el audio
                 const double coef = desired < rideDb ? std::min(1.0, stepCoef * fall) : stepCoef;
                 rideDb += coef * (desired - rideDb);
             }
@@ -244,5 +269,8 @@ namespace trowel
         bool active = false;
         bool manualRide = false;
         double manualDb = 0.0, manualCoef = 0.05;
+        std::vector<float> look[2];
+        int lookSamples = 480, lookPos = 0;
+        bool lookOn = false;
     };
 }

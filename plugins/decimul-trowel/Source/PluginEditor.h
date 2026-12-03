@@ -1,6 +1,8 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include <DecimuScaledContent.h>
+#include <DecimuPresetBar.h>
 #include "RideView.h"
 #include <DecimuLookAndFeel.h>
 #include <DecimuChrome.h>
@@ -22,7 +24,7 @@ public:
     explicit DecimulTrowelEditor(DecimulTrowelProcessor&);
     ~DecimulTrowelEditor() override;
 
-    void paint(juce::Graphics&) override;
+    void paint(juce::Graphics& g) override { g.fillAll(DecimuColours::background); }
     void resized() override;
 
     void pumpNow() { timerCallback(); }
@@ -52,8 +54,8 @@ private:
 
     RideView view;
     Knob targetKnob, rangeKnob, speedKnob, floorKnob, offsetKnob, outputKnob;
-    DecimuPillButton autoPill { "AUTO" }, musicPill { "MUSIC SC" };
-    std::unique_ptr<ButtonAttachment> autoAttach, musicAttach;
+    DecimuPillButton autoPill { "AUTO" }, musicPill { "MUSIC SC" }, lookPill { "LOOKAHEAD" };
+    std::unique_ptr<ButtonAttachment> autoAttach, musicAttach, lookAttach;
     juce::Label scStatus;
 
     juce::Slider rideSlider;
@@ -66,6 +68,12 @@ private:
     DecimuVuArc vuArc;
 
     DecimuTooltips tips { *this };
+
+    // pulida v0.2: todo se dibuja dentro de `content` al tamaño de diseño y se escala (75-150 %)
+    void paintContent(juce::Graphics& g);
+    void layoutContent();
+    DecimuScaledContent content { 1140, 620 };
+    std::unique_ptr<DecimuPresetBar> presetBar;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DecimulTrowelEditor)
 };
